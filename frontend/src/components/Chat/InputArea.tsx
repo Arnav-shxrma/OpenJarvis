@@ -210,7 +210,17 @@ export function InputArea() {
 
   // ---- Wake word: listen in the background for "Jarvis ..." ----------------
   const ttsState = useTtsStore((s) => s.state);
-  const wakeEnabled = wakeWord && speechEnabled && speechAvailable;
+  const [shuttingDown, setShuttingDown] = useState(false);
+  useEffect(() => {
+    const onShutdown = () => {
+      setShuttingDown(true);
+      voiceLoopRef.current = false;
+      cancelRecording();
+    };
+    window.addEventListener('jarvis-shutdown', onShutdown);
+    return () => window.removeEventListener('jarvis-shutdown', onShutdown);
+  }, [cancelRecording]);
+  const wakeEnabled = wakeWord && speechEnabled && speechAvailable && !shuttingDown;
   const wakeBusyRef = useRef(false);
 
   const handleWakeUtterance = useCallback(async () => {

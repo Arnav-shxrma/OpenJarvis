@@ -8,6 +8,7 @@ import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { stripThinkTags } from '../../lib/message-text';
 import { PanelRightOpen, PanelRightClose, Database, MessageSquare, X, Orbit } from 'lucide-react';
 import { ReactorView } from './ReactorView';
+import { ShutdownButton } from '../ShutdownButton';
 import { JarvisCore } from './JarvisCore';
 
 /** Ask the input bar to start listening (it owns the microphone). */
@@ -155,6 +156,7 @@ export function ChatArea() {
           </div>
         ) : <span />}
         <div className="flex items-center gap-2">
+        <ShutdownButton />
         <button
           type="button"
           className="view-toggle"

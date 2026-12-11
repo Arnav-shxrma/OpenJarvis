@@ -986,3 +986,30 @@
   color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 6%, transparent);
 }
 .view-toggle:hover { background: color-mix(in srgb, var(--color-accent) 14%, transparent); }
+
+/* Shut down button + offline screen */
+.shutdown-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--font-hud); font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase;
+  padding: 5px 10px; border-radius: 4px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--color-error) 45%, transparent);
+  color: var(--color-error); background: color-mix(in srgb, var(--color-error) 7%, transparent);
+  transition: background 200ms ease, box-shadow 200ms ease;
+}
+.shutdown-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-error) 18%, transparent);
+  box-shadow: 0 0 14px -2px color-mix(in srgb, var(--color-error) 60%, transparent);
+}
+.shutdown-btn:disabled { opacity: 0.6; cursor: default; }
+.shutdown-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  background: radial-gradient(circle at 50% 45%, #0b1218 0%, #050709 70%);
+  text-align: center; padding: 24px;
+  animation: rv-fade 500ms ease;
+}
+.shutdown-overlay__ring {
+  width: 120px; height: 120px; border-radius: 50%; margin-bottom: 18px;
+  border: 2px solid rgba(255, 107, 107, 0.35);
+  box-shadow: 0 0 40px -10px rgba(255, 107, 107, 0.5), inset 0 0 30px -12px rgba(255, 107, 107, 0.5);
+}

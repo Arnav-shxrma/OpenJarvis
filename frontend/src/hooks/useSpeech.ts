@@ -1,6 +1,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { create } from 'zustand';
 import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
+import { getAudioContext } from '../lib/audio';
 
 export type SpeechState = 'idle' | 'recording' | 'transcribing';
 /** 'command' = the user is talking to Jarvis; 'wake' = waiting for "Jarvis". */
@@ -58,7 +59,7 @@ export function useSpeech() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
+  const vadSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const vadTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const heardSpeechRef = useRef(false);
 
@@ -79,9 +80,10 @@ export function useSpeech() {
       clearInterval(vadTimerRef.current);
       vadTimerRef.current = null;
     }
-    if (audioCtxRef.current) {
-      void audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
+    // The context is shared with voice output, so disconnect -- never close.
+    if (vadSourceRef.current) {
+      try { vadSourceRef.current.disconnect(); } catch { /* already gone */ }
+      vadSourceRef.current = null;
     }
     useMicLevel.setState({ level: 0 });
   }, []);
@@ -104,13 +106,11 @@ export function useSpeech() {
   }, [releaseMic]);
 
   const startVad = useCallback((stream: MediaStream, opts: StartRecordingOptions) => {
-    const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AC) return;
-    const ctx = new AC();
-    audioCtxRef.current = ctx;
+    const ctx = getAudioContext();
+    if (!ctx) return;
 
-    // Without a click on the page Chrome starts the context suspended, and a
-    // suspended analyser only ever reads silence. Resume on the first gesture.
+    // Without a click on the page Chrome may start the context suspended, and
+    // a suspended analyser only reads silence. A live mic usually lets it run.
     if (ctx.state === 'suspended') {
       void ctx.resume().catch(() => {});
       const arm = () => {
@@ -120,11 +120,14 @@ export function useSpeech() {
       window.addEventListener('pointerdown', arm, { once: true });
       window.addEventListener('keydown', arm, { once: true });
       setTimeout(() => {
-        if (ctx.state === 'suspended') useMicLevel.setState({ needsGesture: true });
-      }, 300);
+        useMicLevel.setState({ needsGesture: ctx.state !== 'running' });
+      }, 400);
+    } else {
+      useMicLevel.setState({ needsGesture: false });
     }
 
     const source = ctx.createMediaStreamSource(stream);
+    vadSourceRef.current = source;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     source.connect(analyser);
