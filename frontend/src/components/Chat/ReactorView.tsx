@@ -37,6 +37,9 @@ export function ReactorView({ onListen }: ReactorViewProps) {
   const wakeWord = useAppStore((s) => s.settings.wakeWord);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
   const heard = useVoiceCaption((s) => s.heard);
+  const overheard = useVoiceCaption((s) => s.overheard);
+  const overheardAt = useVoiceCaption((s) => s.overheardAt);
+  const showOverheard = overheard && Date.now() - overheardAt < 8000 && mode === 'standby';
 
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
   const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
@@ -87,6 +90,9 @@ export function ReactorView({ onListen }: ReactorViewProps) {
           )}
         </div>
 
+        {showOverheard && (
+          <p className="reactor-view__overheard">heard “{clip(overheard, 90)}” · not for me</p>
+        )}
         <p className="jarvis-subtitle reactor-view__hint">{hint}</p>
       </div>
     </div>

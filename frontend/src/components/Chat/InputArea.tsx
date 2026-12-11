@@ -14,7 +14,7 @@ import {
 import { MicButton } from './MicButton';
 import { useSpeech, useMicLevel } from '../../hooks/useSpeech';
 import { useTtsStore } from '../../lib/tts';
-import { WAKE_RE, cleanCommand, playChime, useVoiceCaption } from '../../lib/voice';
+import { findWake, playChime, useVoiceCaption } from '../../lib/voice';
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -227,9 +227,14 @@ export function InputArea() {
     wakeBusyRef.current = true;
     try {
       const text = (await stopRecording()).trim();
-      const match = text.match(WAKE_RE);
-      if (!match) return; // not addressed to Jarvis: ignore and keep waiting
-      const command = cleanCommand(text.replace(match[0], ' '));
+      const wake = findWake(text);
+      if (!wake) {
+        // Not addressed to Jarvis: ignore and keep waiting (shown dimly in the
+        // reactor so it's clear Jarvis is listening and what it heard).
+        if (text) useVoiceCaption.setState({ overheard: text, overheardAt: Date.now() });
+        return;
+      }
+      const command = wake.command;
       useVoiceCaption.setState({ heard: text, heardAt: Date.now() });
       voiceLoopRef.current = true;
       if (command.split(/\s+/).filter(Boolean).length >= 2) {

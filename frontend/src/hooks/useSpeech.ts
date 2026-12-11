@@ -17,7 +17,10 @@ export const useMicLevel = create<{
   purpose: ListenPurpose;
   /** Chrome keeps audio analysis paused until the user clicks the page once. */
   needsGesture: boolean;
+  /** Current speech threshold (adapts to the room's background noise). */
+  threshold: number;
 }>(() => ({
+  threshold: 0.02,
   level: 0,
   state: 'idle',
   purpose: 'command',
@@ -26,8 +29,12 @@ export const useMicLevel = create<{
 
 /** Voice-activity detection tuning. */
 const VAD = {
-  /** RMS above this counts as speech. */
-  speechThreshold: 0.035,
+  /** Lowest RMS that ever counts as speech (quiet rooms). */
+  minThreshold: 0.012,
+  /** Highest threshold, however noisy the room. */
+  maxThreshold: 0.08,
+  /** Speech must be this many times louder than the room's background noise. */
+  noiseMultiplier: 2.8,
   /** Silence after speech that ends the utterance. */
   endSilenceMs: 1300,
   /** Default: give up if the user never starts talking. */
@@ -137,6 +144,7 @@ export function useSpeech() {
     const maxUtterance = opts.maxUtteranceMs ?? VAD.maxUtteranceMs;
     let startedAt = Date.now();
     let lastVoiceAt = 0;
+    let noiseFloor = 0.01;
     let fired = false;
     heardSpeechRef.current = false;
 
@@ -153,7 +161,12 @@ export function useSpeech() {
       useMicLevel.setState({ level: Math.min(1, rms * 8) });
 
       const now = Date.now();
-      if (rms > VAD.speechThreshold) {
+      // Track the room's background noise: follow quiet moments down at once,
+      // drift up only slowly (so speech itself doesn't raise the floor).
+      noiseFloor = rms < noiseFloor ? rms : noiseFloor + (rms - noiseFloor) * 0.003;
+      const threshold = Math.min(VAD.maxThreshold, Math.max(VAD.minThreshold, noiseFloor * VAD.noiseMultiplier));
+      useMicLevel.setState({ threshold });
+      if (rms > threshold) {
         heardSpeechRef.current = true;
         lastVoiceAt = now;
       }

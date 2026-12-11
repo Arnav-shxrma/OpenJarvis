@@ -1013,3 +1013,7 @@
   border: 2px solid rgba(255, 107, 107, 0.35);
   box-shadow: 0 0 40px -10px rgba(255, 107, 107, 0.5), inset 0 0 30px -12px rgba(255, 107, 107, 0.5);
 }
+.reactor-view__overheard {
+  margin: 0; font-family: var(--font-hud); font-size: 11px; letter-spacing: 0.08em;
+  color: var(--color-text-tertiary); opacity: 0.75; animation: rv-fade 300ms ease;
+}
