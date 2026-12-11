@@ -754,3 +754,151 @@
   background: var(--color-accent);
   text-decoration: none;
 }
+
+/* ------------------------------------------------------------------------ */
+/* J.A.R.V.I.S. HUD                                                          */
+/* ------------------------------------------------------------------------ */
+
+.jarvis-core {
+  --jc-color: #22d3ee;
+  --jc-core: #cffafe;
+  --jc-speed: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.jarvis-core--listening    { --jc-color: #38bdf8; --jc-core: #e0f2fe; --jc-speed: 0.6; }
+.jarvis-core--transcribing { --jc-color: #a78bfa; --jc-core: #ede9fe; --jc-speed: 0.35; }
+.jarvis-core--thinking     { --jc-color: #f59e0b; --jc-core: #fef3c7; --jc-speed: 0.25; }
+.jarvis-core--speaking     { --jc-color: #22d3ee; --jc-core: #ffffff; --jc-speed: 0.5; }
+
+.jarvis-core__disc {
+  position: relative;
+  border: none;
+  background: transparent;
+  padding: 0;
+  border-radius: 50%;
+  cursor: default;
+  filter: drop-shadow(0 0 18px color-mix(in srgb, var(--jc-color) 55%, transparent));
+  transition: filter 300ms ease;
+}
+.jarvis-core__disc:not(:disabled) { cursor: pointer; }
+.jarvis-core__disc:not(:disabled):hover {
+  filter: drop-shadow(0 0 30px color-mix(in srgb, var(--jc-color) 80%, transparent));
+}
+.jarvis-core__disc svg { overflow: visible; }
+.jarvis-core__disc circle, .jarvis-core__disc path { transition: stroke 400ms ease, fill 400ms ease; }
+
+.jc-ring { transform-origin: 100px 100px; transform-box: view-box; }
+.jc-ring--ticks { animation: jc-spin calc(60s * var(--jc-speed)) linear infinite; }
+.jc-ring--a     { animation: jc-spin calc(18s * var(--jc-speed)) linear infinite reverse; }
+.jc-ring--b     { animation: jc-spin calc(30s * var(--jc-speed)) linear infinite; }
+.jc-ring--c     { animation: jc-spin calc(10s * var(--jc-speed)) linear infinite; }
+.jc-ring--d     { animation: jc-spin calc(24s * var(--jc-speed)) linear infinite reverse; }
+
+.jc-glow  { animation: jc-breathe 3.2s ease-in-out infinite; transform-origin: 100px 100px; transform-box: view-box; }
+.jc-heart { animation: jc-breathe 3.2s ease-in-out infinite; transform-origin: 100px 100px; transform-box: view-box; }
+.jarvis-core--speaking .jc-glow,
+.jarvis-core--speaking .jc-heart { animation: jc-talk 0.42s ease-in-out infinite alternate; }
+.jarvis-core--thinking .jc-glow  { animation: jc-breathe 0.9s ease-in-out infinite; }
+
+@keyframes jc-spin { to { transform: rotate(360deg); } }
+@keyframes jc-breathe {
+  0%, 100% { opacity: 0.75; transform: scale(0.96); }
+  50%      { opacity: 1;    transform: scale(1.04); }
+}
+@keyframes jc-talk {
+  from { opacity: 0.7; transform: scale(0.92); }
+  to   { opacity: 1;   transform: scale(1.12); }
+}
+
+.jarvis-core__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-hud);
+  font-size: 11px;
+  letter-spacing: 0.32em;
+  color: var(--jc-color);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--jc-color) 60%, transparent);
+  transition: color 400ms ease;
+}
+.jarvis-core__dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--jc-color);
+  box-shadow: 0 0 8px var(--jc-color);
+  animation: pulse-glow 1.4s ease-in-out infinite;
+}
+
+.jarvis-title {
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 2rem;
+  letter-spacing: 0.45em;
+  padding-left: 0.45em; /* optically centre the tracked text */
+  color: var(--color-text);
+  text-shadow: 0 0 18px color-mix(in srgb, var(--color-accent) 55%, transparent);
+}
+.jarvis-subtitle {
+  font-family: var(--font-hud);
+  font-size: 11px;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+}
+
+/* Readout chips under the core */
+.jarvis-readouts { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.jarvis-readout {
+  font-family: var(--font-hud);
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent);
+  border-radius: 4px;
+  color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--color-accent) 5%, transparent);
+}
+.jarvis-readout b { color: var(--color-accent); font-weight: 500; }
+
+/* Scanlines + slow sweep over the whole app */
+.hud-scanlines {
+  position: fixed; inset: 0; pointer-events: none; z-index: 1;
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0px, transparent 2px,
+    color-mix(in srgb, var(--color-accent) 4%, transparent) 3px,
+    transparent 4px
+  );
+  opacity: 0.5;
+}
+.hud-scanlines::after {
+  content: ''; position: absolute; left: 0; right: 0; height: 140px;
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--color-accent) 7%, transparent), transparent);
+  animation: hud-scan 9s linear infinite;
+}
+@keyframes hud-scan { from { top: -140px; } to { top: 100%; } }
+
+/* Corner brackets framing the main view */
+.hud-frame::before, .hud-frame::after {
+  content: ''; position: absolute; width: 26px; height: 26px; pointer-events: none; z-index: 3;
+  border-color: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  border-style: solid;
+}
+.hud-frame::before { top: 10px; left: 10px; border-width: 1.5px 0 0 1.5px; }
+.hud-frame::after  { bottom: 10px; right: 10px; border-width: 0 1.5px 1.5px 0; }
+
+/* Mini core in the chat header */
+.jarvis-header-core { display: flex; align-items: center; gap: 10px; }
+
+/* Input bar glow while listening */
+.jarvis-input--listening {
+  border-color: #38bdf8 !important;
+  box-shadow: 0 0 0 1px #38bdf8, 0 0 24px -4px rgba(56, 189, 248, 0.6) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jc-ring, .jc-glow, .jc-heart, .hud-scanlines::after { animation: none !important; }
+}

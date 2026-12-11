@@ -861,6 +861,23 @@ export function SettingsPage() {
                 />
               </button>
             </SettingRow>
+            <SettingRow label="Hands-free conversation" description="Send as soon as you stop talking, then listen again after Jarvis replies (Esc to end)">
+              <button
+                onClick={() => { updateSettings({ voiceHandsFree: !settings.voiceHandsFree }); showSaved(); }}
+                className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                style={{
+                  background: settings.voiceHandsFree ? 'var(--color-accent)' : 'var(--color-bg-tertiary)',
+                }}
+              >
+                <span
+                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                  style={{
+                    transform: settings.voiceHandsFree ? 'translateX(20px)' : 'translateX(0)',
+                    boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                  }}
+                />
+              </button>
+            </SettingRow>
             <SettingRow label="Voice" description="Backend and voice used for spoken replies">
               <div className="flex items-center gap-2">
                 <span

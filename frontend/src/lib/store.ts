@@ -108,6 +108,9 @@ interface Settings {
   speechEnabled: boolean;
   voiceOutputEnabled: boolean;
   voiceAutoplay: boolean;
+  // Voice input sends as soon as you stop talking, and the mic re-opens after
+  // Jarvis finishes speaking (a continuous spoken conversation).
+  voiceHandsFree: boolean;
   // IANA time zone for dates in answers; '' = this device's zone.
   timeZone: string;
 }
@@ -125,6 +128,7 @@ function loadSettings(): Settings {
     speechEnabled: false,
     voiceOutputEnabled: false,
     voiceAutoplay: false,
+    voiceHandsFree: true,
     timeZone: '',
   };
   try {

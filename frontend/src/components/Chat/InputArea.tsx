@@ -13,6 +13,7 @@ import {
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
 import { useSpeech } from '../../hooks/useSpeech';
+import { useTtsStore } from '../../lib/tts';
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -91,6 +92,7 @@ export function InputArea() {
   const streamState = useAppStore((s) => s.streamState);
   const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
+  const voiceHandsFree = useAppStore((s) => s.settings.voiceHandsFree);
   const maxTokens = useAppStore((s) => s.settings.maxTokens);
   const temperature = useAppStore((s) => s.settings.temperature);
   const createConversation = useAppStore((s) => s.createConversation);
@@ -110,7 +112,14 @@ export function InputArea() {
     available: speechAvailable,
     startRecording,
     stopRecording,
+    cancelRecording,
   } = useSpeech();
+
+  // Set while a spoken conversation is running: each voice turn re-opens the
+  // mic once Jarvis has finished speaking its reply.
+  const voiceLoopRef = useRef(false);
+  // Latest sendMessage, so async voice callbacks never call a stale closure.
+  const sendRef = useRef<(override?: string) => Promise<void>>(async () => {});
 
   // Abort in-flight stream when the user switches models mid-generation.
   // This prevents errors from trying to continue a stream with a stale model.
@@ -141,20 +150,86 @@ export function InputArea() {
     }
   }, [speechError]);
 
+  // Transcribe what was just said and, in hands-free mode, send it right away.
+  const finishUtterance = useCallback(async () => {
+    try {
+      const text = (await stopRecording()).trim();
+      if (!text) {
+        voiceLoopRef.current = false;
+        return;
+      }
+      if (voiceHandsFree) {
+        voiceLoopRef.current = true;
+        await sendRef.current(text);
+      } else {
+        setInput((prev) => (prev ? prev + ' ' + text : text));
+      }
+    } catch {
+      // Error is captured in useSpeech
+      voiceLoopRef.current = false;
+    }
+  }, [stopRecording, voiceHandsFree]);
+
+  const startListening = useCallback(async () => {
+    // Don't talk over Jarvis: listening interrupts any reply being read aloud.
+    useTtsStore.getState().stop();
+    await startRecording({
+      onAutoStop: (heardSpeech) => {
+        if (!voiceHandsFree) return; // dictation mode: user clicks to stop
+        if (heardSpeech) {
+          void finishUtterance();
+        } else {
+          // Nobody spoke: close the mic quietly and end the conversation loop.
+          voiceLoopRef.current = false;
+          cancelRecording();
+        }
+      },
+    });
+  }, [startRecording, finishUtterance, cancelRecording, voiceHandsFree]);
+
   const handleMicClick = useCallback(async () => {
     if (speechState === 'recording') {
-      try {
-        const text = await stopRecording();
-        if (text) {
-          setInput((prev) => (prev ? prev + ' ' + text : text));
-        }
-      } catch {
-        // Error is captured in useSpeech
-      }
+      await finishUtterance();
     } else {
-      await startRecording();
+      await startListening();
     }
-  }, [speechState, startRecording, stopRecording]);
+  }, [speechState, finishUtterance, startListening]);
+
+  // Hands-free loop: when Jarvis finishes speaking a reply to a spoken
+  // question, open the mic again for the follow-up.
+  useEffect(() => {
+    return useTtsStore.subscribe((s, prev) => {
+      const finishedSpeaking = prev.state !== 'idle' && s.state === 'idle';
+      if (!finishedSpeaking || !voiceLoopRef.current) return;
+      const settings = useAppStore.getState().settings;
+      if (!settings.voiceHandsFree || !settings.speechEnabled) return;
+      if (useAppStore.getState().streamState.isStreaming) return;
+      setTimeout(() => { void startListening(); }, 250);
+    });
+  }, [startListening]);
+
+  // The HUD core asks to listen via a window event (the mic lives here).
+  useEffect(() => {
+    const onListen = () => {
+      if (micDisabled) return;
+      if (speechState === 'recording') void finishUtterance();
+      else if (speechState === 'idle') void startListening();
+    };
+    window.addEventListener('jarvis-listen', onListen);
+    return () => window.removeEventListener('jarvis-listen', onListen);
+  }, [micDisabled, speechState, finishUtterance, startListening]);
+
+  // Escape ends a spoken conversation.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      voiceLoopRef.current = false;
+      if (speechState === 'recording') cancelRecording();
+      useTtsStore.getState().stop();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [speechState, cancelRecording]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -172,8 +247,8 @@ export function InputArea() {
     resetStream();
   }, [resetStream]);
 
-  const sendMessage = useCallback(async () => {
-    const content = input.trim();
+  const sendMessage = useCallback(async (override?: string) => {
+    const content = (override ?? input).trim();
     if (!content || streamState.isStreaming) return;
     if (!selectedModel) {
       toast.error('Pick a model first (⌘K)');
@@ -545,11 +620,13 @@ export function InputArea() {
     temperature,
     maxTokens,
   ]);
+  sendRef.current = sendMessage;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      sendMessage();
+      voiceLoopRef.current = false;
+      void sendMessage();
     }
   };
 
@@ -588,7 +665,7 @@ export function InputArea() {
         )}
       </div>
       <div
-        className="flex items-center gap-2 rounded-2xl px-4 py-3 transition-shadow"
+        className={`flex items-center gap-2 rounded-2xl px-4 py-3 transition-shadow ${speechState === 'recording' ? 'jarvis-input--listening' : ''}`}
         style={{
           background: 'var(--color-input-bg)',
           border: '1px solid var(--color-input-border)',
@@ -600,7 +677,12 @@ export function InputArea() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={selectedModel ? 'Message OpenJarvis...' : 'Pick a model first (⌘K)...'}
+          placeholder={
+            !selectedModel ? 'Pick a model first (⌘K)...'
+            : speechState === 'recording' ? 'Listening, sir... (just stop talking to send · Esc to cancel)'
+            : speechState === 'transcribing' ? 'Processing audio...'
+            : 'Speak or type to Jarvis...'
+          }
           rows={1}
           className="flex-1 bg-transparent outline-none resize-none text-sm leading-relaxed"
           style={{ color: 'var(--color-text)', maxHeight: '200px' }}
@@ -624,7 +706,7 @@ export function InputArea() {
               reason={micReason}
             />
             <button
-              onClick={sendMessage}
+              onClick={() => { voiceLoopRef.current = false; void sendMessage(); }}
               disabled={streamState.isStreaming || !input.trim() || modelLoading || !selectedModel}
               title={selectedModel ? 'Send message' : 'Pick a model first (⌘K)'}
               className="p-2 rounded-xl transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-default"
@@ -642,6 +724,9 @@ export function InputArea() {
         <span>
           <kbd className="font-mono">Enter</kbd> to send &middot;{' '}
           <kbd className="font-mono">Shift+Enter</kbd> for new line
+          {speechEnabled && voiceHandsFree && (
+            <> &middot; mic sends when you stop talking &middot; <kbd className="font-mono">Esc</kbd> ends voice chat</>
+          )}
         </span>
       </div>
     </div>
