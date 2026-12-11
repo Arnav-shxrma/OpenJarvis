@@ -192,7 +192,7 @@ async def _action_loop(messages: List[Dict[str, Any]], *, model: str, ollama: st
 async def _confirmed(pending: Dict[str, Any], *, model: str, ollama: str) -> str:
     result = await _run_tool(pending["name"], pending["args"], model=model, ollama=ollama)
     if pending["name"] == "coding_task":
-        return result  # Claude already wrote a spoken summary
+        return result  # the coding agent already wrote a spoken summary
     return result if result.endswith(".") else result + "."
 
 

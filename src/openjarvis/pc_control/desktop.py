@@ -239,7 +239,7 @@ TOOLS: List[Dict[str, Any]] = [
         {"keys": {"type": "string"}}, ["keys"]),
     _fn("type_text", "Type text into the focused window.",
         {"text": {"type": "string"}}, ["text"]),
-    _fn("coding_task", "Hand a programming task to the coding agent (Claude): debug, fix, run, or explain code in a project folder.",
+    _fn("coding_task", "Hand a programming task to the coding agent: debug, fix, run, or explain code in a project folder.",
         {"task": {"type": "string", "description": "What to do, in the user's words"},
          "folder": {"type": "string", "description": "Absolute path of the project folder, e.g. D:\\projects\\app"}},
         ["task", "folder"]),
@@ -278,5 +278,5 @@ def describe(name: str, args: Dict[str, Any]) -> str:
     if name == "chrome_tab":
         return "close the current Chrome tab"
     if name == "coding_task":
-        return f"start a Claude coding session in {args.get('folder')} to: {args.get('task')}"
+        return f"start a coding session in {args.get('folder')} to: {args.get('task')}"
     return f"run {name}"
