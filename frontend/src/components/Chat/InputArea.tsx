@@ -12,8 +12,9 @@ import {
   resolveChatEngine,
 } from '../../lib/chat-telemetry';
 import { MicButton } from './MicButton';
-import { useSpeech } from '../../hooks/useSpeech';
+import { useSpeech, useMicLevel } from '../../hooks/useSpeech';
 import { useTtsStore } from '../../lib/tts';
+import { WAKE_RE, cleanCommand, playChime, useVoiceCaption } from '../../lib/voice';
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -93,6 +94,7 @@ export function InputArea() {
   const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
   const voiceHandsFree = useAppStore((s) => s.settings.voiceHandsFree);
+  const wakeWord = useAppStore((s) => s.settings.wakeWord);
   const maxTokens = useAppStore((s) => s.settings.maxTokens);
   const temperature = useAppStore((s) => s.settings.temperature);
   const createConversation = useAppStore((s) => s.createConversation);
@@ -158,6 +160,7 @@ export function InputArea() {
         voiceLoopRef.current = false;
         return;
       }
+      useVoiceCaption.setState({ heard: text, heardAt: Date.now() });
       if (voiceHandsFree) {
         voiceLoopRef.current = true;
         await sendRef.current(text);
@@ -187,13 +190,81 @@ export function InputArea() {
     });
   }, [startRecording, finishUtterance, cancelRecording, voiceHandsFree]);
 
-  const handleMicClick = useCallback(async () => {
-    if (speechState === 'recording') {
+  // A wake-word listen in progress is just background monitoring: an explicit
+  // request to talk drops it and opens a real command listen instead.
+  const listenNow = useCallback(async () => {
+    const mic = useMicLevel.getState();
+    if (mic.state === 'recording' && mic.purpose === 'wake') {
+      cancelRecording();
+      voiceLoopRef.current = true;
+      await startListening();
+    } else if (mic.state === 'recording') {
       await finishUtterance();
-    } else {
+    } else if (mic.state === 'idle') {
+      voiceLoopRef.current = true;
       await startListening();
     }
-  }, [speechState, finishUtterance, startListening]);
+  }, [cancelRecording, startListening, finishUtterance]);
+
+  const handleMicClick = listenNow;
+
+  // ---- Wake word: listen in the background for "Jarvis ..." ----------------
+  const ttsState = useTtsStore((s) => s.state);
+  const wakeEnabled = wakeWord && speechEnabled && speechAvailable;
+  const wakeBusyRef = useRef(false);
+
+  const handleWakeUtterance = useCallback(async () => {
+    wakeBusyRef.current = true;
+    try {
+      const text = (await stopRecording()).trim();
+      const match = text.match(WAKE_RE);
+      if (!match) return; // not addressed to Jarvis: ignore and keep waiting
+      const command = cleanCommand(text.replace(match[0], ' '));
+      useVoiceCaption.setState({ heard: text, heardAt: Date.now() });
+      voiceLoopRef.current = true;
+      if (command.split(/\s+/).filter(Boolean).length >= 2) {
+        // "Jarvis, what's the weather" -> act on it straight away.
+        await sendRef.current(command);
+      } else {
+        // Just "Jarvis" -> acknowledge, then listen for the command.
+        playChime();
+        await startListening();
+      }
+    } catch {
+      // transcription errors are surfaced by useSpeech
+    } finally {
+      wakeBusyRef.current = false;
+    }
+  }, [stopRecording, startListening]);
+
+  useEffect(() => {
+    if (!wakeEnabled) {
+      if (useMicLevel.getState().purpose === 'wake' && speechState === 'recording') cancelRecording();
+      return;
+    }
+    const jarvisBusy = streamState.isStreaming || ttsState !== 'idle';
+    if (jarvisBusy && speechState === 'recording' && useMicLevel.getState().purpose === 'wake') {
+      cancelRecording(); // never let the wake listener hear Jarvis talking
+      return;
+    }
+    const quiet = speechState === 'idle' && !jarvisBusy && !voiceLoopRef.current && !wakeBusyRef.current;
+    if (!quiet) return;
+    const t = setTimeout(() => {
+      // Re-check: something may have started in the meantime.
+      if (useMicLevel.getState().state !== 'idle' || voiceLoopRef.current || wakeBusyRef.current) return;
+      if (useAppStore.getState().streamState.isStreaming || useTtsStore.getState().state !== 'idle') return;
+      void startRecording({
+        purpose: 'wake',
+        noSpeechTimeoutMs: 15000,
+        maxUtteranceMs: 12000,
+        onAutoStop: (heard) => {
+          if (heard) void handleWakeUtterance();
+          else cancelRecording(); // nothing said: recycle the recording
+        },
+      });
+    }, 400);
+    return () => clearTimeout(t);
+  }, [wakeEnabled, speechState, streamState.isStreaming, ttsState, startRecording, cancelRecording, handleWakeUtterance]);
 
   // Hands-free loop: when Jarvis finishes speaking a reply to a spoken
   // question, open the mic again for the follow-up.
@@ -208,23 +279,33 @@ export function InputArea() {
     });
   }, [startListening]);
 
+  // Without spoken replies there is no "finished speaking" moment to re-open
+  // the mic on, so a voice conversation ends with the reply (wake word resumes).
+  const wasStreamingRef = useRef(false);
+  useEffect(() => {
+    const was = wasStreamingRef.current;
+    wasStreamingRef.current = streamState.isStreaming;
+    if (!was || streamState.isStreaming) return;
+    const s = useAppStore.getState().settings;
+    if (!(s.voiceOutputEnabled && s.voiceAutoplay)) voiceLoopRef.current = false;
+  }, [streamState.isStreaming]);
+
   // The HUD core asks to listen via a window event (the mic lives here).
   useEffect(() => {
     const onListen = () => {
       if (micDisabled) return;
-      if (speechState === 'recording') void finishUtterance();
-      else if (speechState === 'idle') void startListening();
+      void listenNow();
     };
     window.addEventListener('jarvis-listen', onListen);
     return () => window.removeEventListener('jarvis-listen', onListen);
-  }, [micDisabled, speechState, finishUtterance, startListening]);
+  }, [micDisabled, listenNow]);
 
-  // Escape ends a spoken conversation.
+  // Escape ends a spoken conversation (wake-word listening then resumes).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       voiceLoopRef.current = false;
-      if (speechState === 'recording') cancelRecording();
+      if (speechState === 'recording' && useMicLevel.getState().purpose === 'command') cancelRecording();
       useTtsStore.getState().stop();
     };
     window.addEventListener('keydown', onKey);

@@ -6,7 +6,8 @@ import { StreamingDots } from './StreamingDots';
 import { useAppStore } from '../../lib/store';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { stripThinkTags } from '../../lib/message-text';
-import { PanelRightOpen, PanelRightClose, Database, MessageSquare, X } from 'lucide-react';
+import { PanelRightOpen, PanelRightClose, Database, MessageSquare, X, Orbit } from 'lucide-react';
+import { ReactorView } from './ReactorView';
 import { JarvisCore } from './JarvisCore';
 
 /** Ask the input bar to start listening (it owns the microphone). */
@@ -139,17 +140,29 @@ export function ChatArea() {
   const PanelIcon = systemPanelOpen ? PanelRightClose : PanelRightOpen;
   const selectedModel = useAppStore((s) => s.selectedModel);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
+  const reactorView = useAppStore((s) => s.settings.reactorView);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const toggleView = () => updateSettings({ reactorView: !reactorView });
 
   return (
     <div className="flex flex-col h-full hud-frame relative">
       {/* Toggle bar */}
       <div className="flex items-center justify-between px-3 py-1.5 shrink-0">
-        {!isEmpty ? (
+        {!isEmpty && !reactorView ? (
           <div className="jarvis-header-core">
             <JarvisCore size={46} showLabel={false} onClick={speechEnabled ? requestListen : undefined} />
             <span className="jarvis-subtitle" style={{ letterSpacing: '0.35em', color: 'var(--color-accent)' }}>J.A.R.V.I.S.</span>
           </div>
         ) : <span />}
+        <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="view-toggle"
+          onClick={toggleView}
+          title={reactorView ? 'Show the chat transcript and keyboard input' : 'Full-screen reactor view'}
+        >
+          {reactorView ? <><MessageSquare size={12} /> Chat view</> : <><Orbit size={12} /> Reactor view</>}
+        </button>
         <button
           onClick={toggleSystemPanel}
           className="p-1.5 rounded-md transition-colors cursor-pointer"
@@ -158,10 +171,11 @@ export function ChatArea() {
         >
           <PanelIcon size={16} />
         </button>
+        </div>
       </div>
 
       {/* Data sources banner */}
-      {hasConnectedSources === false && !bannerDismissed && (
+      {hasConnectedSources === false && !bannerDismissed && !reactorView && (
         <div
           className="mx-4 mb-2 flex items-center gap-3 px-4 py-3 rounded-lg text-sm shrink-0"
           style={{
@@ -189,10 +203,12 @@ export function ChatArea() {
           </button>
         </div>
       )}
+      {reactorView && <ReactorView onListen={requestListen} />}
       <div
         ref={listRef}
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto"
+        style={reactorView ? { display: 'none' } : undefined}
       >
         {isEmpty ? (
           <div className="flex flex-col items-center justify-center h-full px-4">
@@ -269,7 +285,10 @@ export function ChatArea() {
           </div>
         )}
       </div>
-      <InputArea />
+      {/* Stays mounted in reactor view: it owns the microphone and sending. */}
+      <div style={reactorView ? { display: 'none' } : undefined}>
+        <InputArea />
+      </div>
     </div>
   );
 }

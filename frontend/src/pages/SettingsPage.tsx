@@ -878,6 +878,26 @@ export function SettingsPage() {
                 />
               </button>
             </SettingRow>
+            {([
+              ['wakeWord', 'Wake word “Jarvis”', 'Listen in the background (on this PC only) and respond when you say “Jarvis …”'],
+              ['reactorView', 'Reactor view', 'Full-screen reactor with live captions instead of the chat transcript'],
+            ] as const).map(([key, label, description]) => (
+              <SettingRow key={key} label={label} description={description}>
+                <button
+                  onClick={() => { updateSettings({ [key]: !settings[key] }); showSaved(); }}
+                  className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+                  style={{ background: settings[key] ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+                >
+                  <span
+                    className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full transition-transform bg-white"
+                    style={{
+                      transform: settings[key] ? 'translateX(20px)' : 'translateX(0)',
+                      boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                    }}
+                  />
+                </button>
+              </SettingRow>
+            ))}
             <SettingRow label="Voice" description="Backend and voice used for spoken replies">
               <div className="flex items-center gap-2">
                 <span

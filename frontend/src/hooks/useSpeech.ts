@@ -3,15 +3,24 @@ import { create } from 'zustand';
 import { transcribeAudio, fetchSpeechHealth } from '../lib/api';
 
 export type SpeechState = 'idle' | 'recording' | 'transcribing';
+/** 'command' = the user is talking to Jarvis; 'wake' = waiting for "Jarvis". */
+export type ListenPurpose = 'command' | 'wake';
 
 /**
- * Live microphone level (0..1) shared with the HUD, so the reactor core can
- * react to the user's voice. Kept outside React state of the hook so only the
- * HUD subscribes to the ~30 Hz updates.
+ * Live microphone state shared with the HUD so the reactor can react to the
+ * user's voice. Kept in a tiny store so only the HUD re-renders at ~20 Hz.
  */
-export const useMicLevel = create<{ level: number; state: SpeechState }>(() => ({
+export const useMicLevel = create<{
+  level: number;
+  state: SpeechState;
+  purpose: ListenPurpose;
+  /** Chrome keeps audio analysis paused until the user clicks the page once. */
+  needsGesture: boolean;
+}>(() => ({
   level: 0,
   state: 'idle',
+  purpose: 'command',
+  needsGesture: false,
 }));
 
 /** Voice-activity detection tuning. */
@@ -20,19 +29,26 @@ const VAD = {
   speechThreshold: 0.035,
   /** Silence after speech that ends the utterance. */
   endSilenceMs: 1300,
-  /** Give up if the user never starts talking. */
+  /** Default: give up if the user never starts talking. */
   noSpeechTimeoutMs: 8000,
-  /** Hard cap on one utterance. */
+  /** Default hard cap on one utterance. */
   maxUtteranceMs: 45000,
   tickMs: 50,
 };
 
+/** Whisper is biased towards these words, so "Jarvis" isn't heard as "Javas". */
+const HOTWORDS = 'Jarvis';
+const LANGUAGE = 'en';
+
 export interface StartRecordingOptions {
   /**
    * Called once the user has spoken and then gone quiet. When `heardSpeech` is
-   * false the user never said anything before the no-speech timeout.
+   * false nobody spoke before the no-speech timeout.
    */
   onAutoStop?: (heardSpeech: boolean) => void;
+  noSpeechTimeoutMs?: number;
+  maxUtteranceMs?: number;
+  purpose?: ListenPurpose;
 }
 
 export function useSpeech() {
@@ -87,23 +103,46 @@ export function useSpeech() {
     useMicLevel.setState({ level: 0, state: 'idle' });
   }, [releaseMic]);
 
-  const startVad = useCallback((stream: MediaStream, onAutoStop?: (heard: boolean) => void) => {
+  const startVad = useCallback((stream: MediaStream, opts: StartRecordingOptions) => {
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return;
     const ctx = new AC();
     audioCtxRef.current = ctx;
+
+    // Without a click on the page Chrome starts the context suspended, and a
+    // suspended analyser only ever reads silence. Resume on the first gesture.
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+      const arm = () => {
+        void ctx.resume().catch(() => {});
+        useMicLevel.setState({ needsGesture: false });
+      };
+      window.addEventListener('pointerdown', arm, { once: true });
+      window.addEventListener('keydown', arm, { once: true });
+      setTimeout(() => {
+        if (ctx.state === 'suspended') useMicLevel.setState({ needsGesture: true });
+      }, 300);
+    }
+
     const source = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     source.connect(analyser);
     const buf = new Float32Array(analyser.fftSize);
 
-    const startedAt = Date.now();
+    const noSpeechTimeout = opts.noSpeechTimeoutMs ?? VAD.noSpeechTimeoutMs;
+    const maxUtterance = opts.maxUtteranceMs ?? VAD.maxUtteranceMs;
+    let startedAt = Date.now();
     let lastVoiceAt = 0;
     let fired = false;
     heardSpeechRef.current = false;
 
     vadTimerRef.current = setInterval(() => {
+      // Time spent waiting for the user's first click doesn't count.
+      if (ctx.state !== 'running') {
+        startedAt = Date.now();
+        return;
+      }
       analyser.getFloatTimeDomainData(buf);
       let sum = 0;
       for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
@@ -115,14 +154,14 @@ export function useSpeech() {
         heardSpeechRef.current = true;
         lastVoiceAt = now;
       }
-      if (fired || !onAutoStop) return;
+      if (fired || !opts.onAutoStop) return;
 
       const endOfUtterance = heardSpeechRef.current && now - lastVoiceAt > VAD.endSilenceMs;
-      const noSpeech = !heardSpeechRef.current && now - startedAt > VAD.noSpeechTimeoutMs;
-      const tooLong = now - startedAt > VAD.maxUtteranceMs;
+      const noSpeech = !heardSpeechRef.current && now - startedAt > noSpeechTimeout;
+      const tooLong = now - startedAt > maxUtterance;
       if (endOfUtterance || noSpeech || tooLong) {
         fired = true;
-        onAutoStop(heardSpeechRef.current);
+        opts.onAutoStop(heardSpeechRef.current);
       }
     }, VAD.tickMs);
   }, []);
@@ -150,8 +189,9 @@ export function useSpeech() {
 
       recorder.start();
       mediaRecorderRef.current = recorder;
+      useMicLevel.setState({ purpose: opts.purpose ?? 'command' });
       setState('recording');
-      startVad(stream, opts.onAutoStop);
+      startVad(stream, opts);
     } catch {
       releaseMic();
       setError('Microphone access denied');
@@ -187,7 +227,10 @@ export function useSpeech() {
         chunksRef.current = [];
 
         try {
-          const result = await transcribeAudio(blob);
+          const result = await transcribeAudio(blob, 'recording.webm', {
+            hotwords: HOTWORDS,
+            language: LANGUAGE,
+          });
           setState('idle');
           resolve(result.text);
         } catch (err) {

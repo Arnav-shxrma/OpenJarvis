@@ -111,6 +111,10 @@ interface Settings {
   // Voice input sends as soon as you stop talking, and the mic re-opens after
   // Jarvis finishes speaking (a continuous spoken conversation).
   voiceHandsFree: boolean;
+  // Listen in the background and respond when addressed as "Jarvis".
+  wakeWord: boolean;
+  // Full-screen reactor instead of the chat transcript.
+  reactorView: boolean;
   // IANA time zone for dates in answers; '' = this device's zone.
   timeZone: string;
 }
@@ -129,6 +133,8 @@ function loadSettings(): Settings {
     voiceOutputEnabled: false,
     voiceAutoplay: false,
     voiceHandsFree: true,
+    wakeWord: true,
+    reactorView: true,
     timeZone: '',
   };
   try {

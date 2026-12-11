@@ -1,5 +1,5 @@
 import { useAppStore } from '../../lib/store';
-import { useTtsStore } from '../../lib/tts';
+import { useTtsStore, useTtsLevel } from '../../lib/tts';
 import { useMicLevel } from '../../hooks/useSpeech';
 
 export type CoreMode = 'standby' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
@@ -15,10 +15,12 @@ const LABELS: Record<CoreMode, string> = {
 /** Which state Jarvis is in right now, from mic, stream and voice output. */
 export function useCoreMode(): CoreMode {
   const micState = useMicLevel((s) => s.state);
+  const purpose = useMicLevel((s) => s.purpose);
   const streaming = useAppStore((s) => s.streamState.isStreaming);
   const tts = useTtsStore((s) => s.state);
-  if (micState === 'recording') return 'listening';
-  if (micState === 'transcribing') return 'transcribing';
+  // Background wake-word monitoring is still "standing by" to the user.
+  if (micState === 'recording' && purpose === 'command') return 'listening';
+  if (micState === 'transcribing' && purpose === 'command') return 'transcribing';
   if (streaming || tts === 'loading') return 'thinking';
   if (tts === 'speaking') return 'speaking';
   return 'standby';
@@ -54,7 +56,18 @@ interface JarvisCoreProps {
 export function JarvisCore({ size = 220, showLabel = true, onClick }: JarvisCoreProps) {
   const mode = useCoreMode();
   const level = useMicLevel((s) => s.level);
-  const scale = mode === 'listening' ? 1 + level * 0.35 : 1;
+  const purpose = useMicLevel((s) => s.purpose);
+  const micState = useMicLevel((s) => s.state);
+  const needsGesture = useMicLevel((s) => s.needsGesture);
+  const ttsLevel = useTtsLevel((s) => s.level);
+  const waitingForWake = mode === 'standby' && micState !== 'idle' && purpose === 'wake';
+  const scale = mode === 'listening' ? 1 + level * 0.35
+    : mode === 'speaking' ? 1 + ttsLevel * 0.3
+    : waitingForWake ? 1 + level * 0.12
+    : 1;
+  const label = needsGesture ? 'CLICK ANYWHERE TO ACTIVATE'
+    : waitingForWake ? 'SAY “JARVIS”'
+    : LABELS[mode];
 
   return (
     <div className={`jarvis-core jarvis-core--${mode}`} style={{ width: size }}>
@@ -64,7 +77,7 @@ export function JarvisCore({ size = 220, showLabel = true, onClick }: JarvisCore
         onClick={onClick}
         disabled={!onClick}
         title={onClick ? 'Talk to Jarvis' : undefined}
-        aria-label={`Jarvis is ${LABELS[mode].toLowerCase()}`}
+        aria-label={`Jarvis: ${label.toLowerCase()}`}
         style={{ width: size, height: size }}
       >
         <svg viewBox="0 0 200 200" width={size} height={size} aria-hidden="true">
@@ -106,7 +119,7 @@ export function JarvisCore({ size = 220, showLabel = true, onClick }: JarvisCore
       {showLabel && (
         <div className="jarvis-core__label">
           <span className="jarvis-core__dot" />
-          {LABELS[mode]}
+          {label}
         </div>
       )}
     </div>

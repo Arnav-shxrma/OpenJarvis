@@ -36,6 +36,52 @@ let controller: AbortController | null = null;
 let token = 0;
 let healthProbe: Promise<void> | null = null;
 
+/** Loudness (0..1) of the reply being spoken, for the reactor HUD. */
+export const useTtsLevel = create<{ level: number }>(() => ({ level: 0 }));
+
+let levelCtx: AudioContext | null = null;
+let levelTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Route the reply audio through an analyser so the HUD can pulse with it.
+ * Only when the page already has a running AudioContext: routing through a
+ * suspended one would silence the reply, which is far worse than no pulse.
+ */
+function attachLevelMeter(el: HTMLAudioElement): void {
+  try {
+    const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return;
+    if (!levelCtx) levelCtx = new AC();
+    if (levelCtx.state !== 'running') {
+      void levelCtx.resume().catch(() => {});
+      return;
+    }
+    const src = levelCtx.createMediaElementSource(el);
+    const analyser = levelCtx.createAnalyser();
+    analyser.fftSize = 512;
+    src.connect(analyser);
+    analyser.connect(levelCtx.destination);
+    const buf = new Float32Array(analyser.fftSize);
+    if (levelTimer) clearInterval(levelTimer);
+    levelTimer = setInterval(() => {
+      analyser.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      useTtsLevel.setState({ level: Math.min(1, Math.sqrt(sum / buf.length) * 5) });
+    }, 50);
+  } catch {
+    // purely cosmetic
+  }
+}
+
+function detachLevelMeter(): void {
+  if (levelTimer) {
+    clearInterval(levelTimer);
+    levelTimer = null;
+  }
+  useTtsLevel.setState({ level: 0 });
+}
+
 /** Only a stream ending in the active conversation may trigger autoplay. */
 export function shouldAutoplayFinishedReply(
   previousStreamingConversationId: string | null,
@@ -53,6 +99,7 @@ export function shouldAutoplayFinishedReply(
 }
 
 function teardown(): void {
+  detachLevelMeter();
   if (audio) {
     // Detach first: clearing src re-runs the media load algorithm, which fails
     // on an empty source and dispatches an `error` event. With the handler
@@ -120,6 +167,7 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
       objectUrl = url;
       const el = new Audio(url);
       audio = el;
+      attachLevelMeter(el);
 
       el.onended = () => {
         if (mine !== token) return;

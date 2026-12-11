@@ -902,3 +902,87 @@
 @media (prefers-reduced-motion: reduce) {
   .jc-ring, .jc-glow, .jc-heart, .hud-scanlines::after { animation: none !important; }
 }
+
+/* ------------------------------------------------------------------------ */
+/* Full-screen reactor view                                                  */
+/* ------------------------------------------------------------------------ */
+.reactor-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  --rv-rgb: 34, 211, 238;
+  --rv-energy: 0.4;
+}
+.reactor-view__glow {
+  position: absolute; inset: -20%;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(var(--rv-rgb), calc(0.28 * var(--rv-energy))) 0%, transparent 38%),
+    radial-gradient(circle at 50% 45%, rgba(var(--rv-rgb), calc(0.10 * var(--rv-energy))) 0%, transparent 70%);
+  transition: background 500ms ease;
+  pointer-events: none;
+}
+.reactor-view__rings {
+  position: absolute; left: 50%; top: 45%;
+  width: min(120vh, 110vw); height: min(120vh, 110vw);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle,
+    transparent 0 46px,
+    rgba(var(--rv-rgb), calc(0.07 * var(--rv-energy))) 47px 48px);
+  mask-image: radial-gradient(circle, black 25%, transparent 70%);
+  -webkit-mask-image: radial-gradient(circle, black 25%, transparent 70%);
+  animation: rv-ripple 6s linear infinite;
+  pointer-events: none;
+  transition: background 500ms ease;
+}
+@keyframes rv-ripple {
+  from { transform: translate(-50%, -50%) scale(1); }
+  to   { transform: translate(-50%, -50%) scale(1.09); }
+}
+.reactor-view__stage {
+  position: relative; z-index: 2;
+  display: flex; flex-direction: column; align-items: center;
+  gap: 18px; width: 100%; padding: 0 24px;
+}
+.reactor-view__core { position: relative; display: flex; align-items: center; justify-content: center; }
+.reactor-view__core-inner { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+/* Scale the fixed-size core to the box; keep its label readable below. */
+.reactor-view__core-inner .jarvis-core { width: 100% !important; }
+.reactor-view__core-inner .jarvis-core__disc,
+.reactor-view__core-inner .jarvis-core__disc svg { width: 100% !important; height: auto !important; aspect-ratio: 1; }
+.reactor-view__core-inner .jarvis-core__disc {
+  filter: drop-shadow(0 0 calc(30px + 50px * var(--rv-energy)) rgba(var(--rv-rgb), 0.75));
+}
+.reactor-view__core-inner .jarvis-core__label { font-size: 13px; letter-spacing: 0.4em; }
+
+.reactor-view__captions {
+  max-width: 760px; min-height: 76px;
+  display: flex; flex-direction: column; gap: 8px; align-items: center; text-align: center;
+}
+.reactor-caption { margin: 0; line-height: 1.5; animation: rv-fade 400ms ease; }
+.reactor-caption span {
+  font-family: var(--font-hud); font-size: 10px; letter-spacing: 0.3em;
+  margin-right: 10px; padding: 2px 6px; border-radius: 3px; vertical-align: middle;
+}
+.reactor-caption--you { color: var(--color-text-tertiary); font-size: 14px; }
+.reactor-caption--you span { border: 1px solid var(--color-border); color: var(--color-text-tertiary); }
+.reactor-caption--jarvis {
+  color: var(--color-text); font-size: 18px;
+  text-shadow: 0 0 16px rgba(var(--rv-rgb), 0.35);
+}
+.reactor-caption--jarvis span { border: 1px solid rgba(var(--rv-rgb), 0.5); color: rgb(var(--rv-rgb)); }
+@keyframes rv-fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.reactor-view__hint { opacity: 0.8; text-align: center; }
+
+.view-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--font-hud); font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase;
+  padding: 5px 10px; border-radius: 4px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 35%, transparent);
+  color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 6%, transparent);
+}
+.view-toggle:hover { background: color-mix(in srgb, var(--color-accent) 14%, transparent); }
