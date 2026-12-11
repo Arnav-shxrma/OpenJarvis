@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import threading
 import uuid
 import weakref
@@ -159,6 +160,14 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
 @router.post("/v1/chat/completions")
 async def chat_completions(request_body: ChatCompletionRequest, request: Request):
     """Handle chat completion requests (streaming and non-streaming)."""
+    # PC control: pending confirmations and command-like messages are handled
+    # by the local action loop; everything else falls through to normal chat.
+    if sys.platform == "win32":
+        from openjarvis.pc_control.router import maybe_handle
+
+        handled = await maybe_handle(request_body, request)
+        if handled is not None:
+            return handled
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
     model = request_body.model
