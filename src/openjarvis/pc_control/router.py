@@ -150,9 +150,20 @@ def _precheck(name: str, args: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+_CLAIMS_ACTION = re.compile(
+    r"\b(opened|closed|launched|started|switched|paused|played|playing|resumed|skipped|muted|"
+    r"typed|pressed|turned (?:up|down)|has been|have been|is now open|done)\b", re.IGNORECASE)
+
+NUDGE = ("You have not called any tool, so nothing has happened yet. If the user asked for an "
+         "action, call the right tool now. Never say an action is done unless a tool result says so. "
+         "If you need more information, ask one short question.")
+
+
 async def _action_loop(messages: List[Dict[str, Any]], *, model: str, ollama: str) -> str:
+    nudged = False
+    used_tool = False
     async with httpx.AsyncClient(base_url=ollama, timeout=180) as client:
-        for _ in range(MAX_TOOL_ROUNDS):
+        for _ in range(MAX_TOOL_ROUNDS + 1):
             r = await client.post("/api/chat", json={
                 "model": model, "messages": messages, "tools": desktop.TOOLS,
                 "stream": False, "think": False, "options": {"num_ctx": 16384},
@@ -162,9 +173,20 @@ async def _action_loop(messages: List[Dict[str, Any]], *, model: str, ollama: st
             calls = msg.get("tool_calls") or []
             if not calls:
                 text = (msg.get("content") or "").strip()
+                # A reply that claims an action without any tool call is a
+                # hallucination: send it back once to actually act.
+                if not used_tool and not nudged and _CLAIMS_ACTION.search(text):
+                    nudged = True
+                    _audit("nudge", {"claimed": text[:120]})
+                    messages.append({"role": "assistant", "content": text})
+                    messages.append({"role": "system", "content": NUDGE})
+                    continue
+                if not used_tool and _CLAIMS_ACTION.search(text):
+                    return "I wasn't able to do that, sir. Could you say it another way?"
                 if text.endswith("?"):
                     STATE.followup_until = time.time() + 120
                 return text or "Done, sir."
+            used_tool = True
             messages.append(msg)
             for call in calls:
                 fn = call.get("function", {})
@@ -253,8 +275,12 @@ async def maybe_handle(req, request):
     if not (_COMMAND_RE.search(text) or is_followup):
         return None
 
+    # Only the current command (plus the question it answers, for follow-ups):
+    # older "I closed it" exchanges teach the model to claim actions without
+    # calling tools.
     history = [{"role": m.role, "content": m.content if isinstance(m.content, str) else str(m.content)}
-               for m in req.messages if m.role in ("user", "assistant") and m.content][-6:]
+               for m in req.messages if m.role in ("user", "assistant") and m.content]
+    history = history[-3:] if is_followup else history[-1:]
     messages = [{"role": "system", "content": SYSTEM + _memory_lines(request)}] + history
     _audit("command", {"text": text[:200]})
 
