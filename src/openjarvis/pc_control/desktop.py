@@ -309,14 +309,16 @@ TOOLS: List[Dict[str, Any]] = [
         {"name": {"type": "string"}}, ["name"]),
     _fn("media_control", "Control music/media playback and system volume. action: play, pause, next, previous, stop, volume_up, volume_down, mute.",
         {"action": {"type": "string"}, "steps": {"type": "integer", "description": "Volume steps (2% each), default 5"}}, ["action"]),
-    _fn("list_open_windows", "List the open application windows.", {}, []),
+    _fn("list_open_windows", "List the open application windows. Only when the user asks what is open; "
+        "not a way to work out what 'it' or 'that' means.", {}, []),
     _fn("switch_to_window", "Bring an open window to the front by app or title, e.g. 'Chrome', 'Apple Music'.",
         {"name": {"type": "string"}}, ["name"]),
     _fn("chrome_open", "Open a website or a Google search in a new Chrome tab. target: a URL like youtube.com, or search words.",
         {"target": {"type": "string"}}, ["target"]),
     _fn("chrome_tab", "Control Chrome tabs. action: next, previous, new, close, reopen, last, goto (with number 1-8).",
         {"action": {"type": "string"}, "number": {"type": "integer"}}, ["action"]),
-    _fn("look_at_screen", "Take a screenshot and answer a question about what is on the user's screen.",
+    _fn("look_at_screen", "Take a screenshot and answer a question about what is on the user's screen. Use only "
+        "when the user asks about their screen; never to open, close or find things.",
         {"question": {"type": "string"}}, ["question"]),
     _fn("look_through_camera", "Your eyes: take a photo with the user's webcam and answer a question about "
         "it - what they are holding or showing you, what they look like, what's around them.",
@@ -375,10 +377,16 @@ TOOLS: List[Dict[str, Any]] = [
     _fn("remember", "Save a fact about the user to long-term memory when they ask you to remember something.",
         {"fact": {"type": "string"}, "category": {"type": "string",
          "description": "preference, project, task, decision, app, workflow, person or other"}}, ["fact"]),
-    _fn("recall", "Look up what you remember about something (or recent memories if empty).",
+    _fn("recall", "Look up what you remember about THE USER (their preferences, projects, people). Never for "
+        "general knowledge questions; answer those yourself without tools.",
         {"query": {"type": "string"}}, []),
     _fn("forget", "Delete the stored memory that best matches when the user asks you to forget something.",
         {"query": {"type": "string"}}, ["query"]),
+    _fn("open_file", "Open a file or folder in its default app (e.g. a PDF found earlier). Use the exact path "
+        "from the session facts.", {"path": {"type": "string"}}, ["path"]),
+    _fn("open_project", "Open the user's coding project in VS Code: 'open my project', 'back to development', "
+        "'get my dev environment ready'. name: project folder name, or empty for the most recent.",
+        {"name": {"type": "string"}}, []),
     _fn("coding_task", "Hand a programming task to the coding agent: debug, fix, run, or explain code in a project folder.",
         {"task": {"type": "string", "description": "What to do, in the user's words"},
          "folder": {"type": "string", "description": "Absolute path of the project folder, e.g. D:\\projects\\app"}},
@@ -400,6 +408,8 @@ FUNCTIONS: Dict[str, Callable[..., str]] = {
     "copy_file": files.copy_path, "move_file": files.move_path, "rename_file": files.rename_path,
     "create_folder": files.create_folder, "delete_file": files.delete_to_recycle_bin,
     "organize_folder": files.organize_folder, "find_duplicates": files.find_duplicates,
+    "open_file": lambda path: __import__("openjarvis.pc_control.verify", fromlist=["x"]).open_path(path),
+    "open_project": lambda name="": __import__("openjarvis.pc_control.projects", fromlist=["x"]).open_project(name),
     "remember": memories.remember, "recall": memories.recall, "forget": memories.forget,
 }
 

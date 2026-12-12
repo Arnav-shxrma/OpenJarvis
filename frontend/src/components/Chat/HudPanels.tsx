@@ -15,7 +15,11 @@ interface Stats {
   battery: { pct: number; plugged: boolean } | null; top_memory: Proc[];
 }
 interface ActivityEvent { at: number; event: string; detail: Record<string, unknown> }
-interface Activity { current: string | null; since: number; events: ActivityEvent[]; pending: string | null }
+interface PlanStep { text: string; status: string }
+interface Activity {
+  current: string | null; since: number; events: ActivityEvent[]; pending: string | null;
+  phase?: string; request?: string; plan?: PlanStep[];
+}
 
 function usePoll<T>(url: string, ms: number): T | null {
   const [data, setData] = useState<T | null>(null);
@@ -95,7 +99,10 @@ function describeEvent(e: ActivityEvent): { text: string; tone: string } | null 
   switch (e.event) {
     case 'command': return { text: `“${String(d.text ?? '').slice(0, 60)}”`, tone: 'you' };
     case 'run': return { text: `▸ ${tool}`, tone: 'run' };
-    case 'result': return { text: `✓ ${tool}`, tone: 'ok' };
+    case 'result': return null; // superseded by the verification line
+    case 'verified': return { text: `✓ ${tool} verified`, tone: 'ok' };
+    case 'unverifiable': return { text: `◌ ${tool} sent (unconfirmed)`, tone: 'run' };
+    case 'failed': return { text: `✕ ${tool}: ${String(d.note ?? '').slice(0, 50)}`, tone: 'err' };
     case 'ask': return { text: `? confirm ${tool}`, tone: 'ask' };
     case 'approved': return { text: `✓ approved ${tool}`, tone: 'ok' };
     case 'declined': return { text: `✕ declined ${tool}`, tone: 'warn' };
@@ -104,6 +111,8 @@ function describeEvent(e: ActivityEvent): { text: string; tone: string } | null 
     default: return null;
   }
 }
+
+const PLAN_ICON: Record<string, string> = { pending: '○', running: '◉', waiting: '?', done: '✓', failed: '✕' };
 
 export function ActivityPanel() {
   const a = usePoll<Activity>('/v1/system/activity', 1000);
@@ -126,8 +135,21 @@ export function ActivityPanel() {
         <p className="hud-task hud-task--ask">Awaiting your yes: {a.pending}</p>
       ) : busy ? (
         <p className="hud-task hud-task--busy">{TOOL_LABEL[busy] ?? busy.replace(/_/g, ' ')}…</p>
+      ) : a?.phase && !['idle', 'done', 'failed', 'cancelled'].includes(a.phase) && Date.now() / 1000 - a.since < 120 ? (
+        <p className="hud-task hud-task--busy">{a.phase.charAt(0).toUpperCase() + a.phase.slice(1)}…</p>
+      ) : a?.phase === 'failed' && Date.now() / 1000 - a.since < 60 ? (
+        <p className="hud-task hud-task--fail">Last task failed</p>
       ) : (
         <p className="hud-dim">Idle</p>
+      )}
+      {a?.plan && a.plan.length > 0 && (
+        <ol className="hud-plan">
+          {a.plan.map((st, i) => (
+            <li key={i} className={`hud-plan--${st.status}`}>
+              <span>{PLAN_ICON[st.status] ?? '·'}</span>{st.text}
+            </li>
+          ))}
+        </ol>
       )}
       <h4>LOG</h4>
       <ul className="hud-log">

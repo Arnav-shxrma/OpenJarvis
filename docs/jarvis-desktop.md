@@ -100,6 +100,23 @@ This is the local Windows build of OpenJarvis (branch `jarvis-hud`). It is voice
 - **Right panel:** voice-link state, a live waveform, the current task or the pending confirmation, and the tool log.
 - Wake-listener errors show as "MICROPHONE UNAVAILABLE".
 
+### Intelligence layer (see `docs/jarvis-intelligence-audit.md`)
+
+- **No keyword gate.** Every message except obvious small talk goes to one tool-capable Qwen call, which either acts, asks, or simply answers.
+- **Session context** (`pc_control/context.py`) keeps:
+  - a ledger of verified actions;
+  - recent apps, files, folders and URLs;
+  - the window in front.
+
+  "it", "that", "again", "the app I just opened" and "the previous issue" are resolved from that state. If there are no candidates or several, Jarvis asks.
+- **Verification** (`pc_control/verify.py`): every state-changing tool ends as `verified`, `failed` or `unverifiable`, and the reply can't claim success for a failure.
+- **Planning** (`pc_control/planner.py`):
+  - "X and then Y" requests run step by step, with the plan shown in the HUD;
+  - a risky step waits for your "yes";
+  - a failed step stops the plan;
+  - "continue where we left off" resumes it (`~/.openjarvis/tasks.json`).
+- **New tools:** `open_file`, `open_project` (VS Code's recent folders or remembered projects). "Do it again" is handled in code.
+
 ## 4. Permission levels
 
 | Level | Examples | Behaviour |

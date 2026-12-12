@@ -199,6 +199,14 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     break
 
             if query_text:
+                # Only memories relevant to this request, not the newest N.
+                try:
+                    from openjarvis.pc_control.context import relevant_memories
+
+                    keep = set(relevant_memories(query_text, [f.text for f in facts], k=5))
+                    facts = [f for f in facts if f.text in keep]
+                except Exception:
+                    pass
                 messages = _to_messages(request_body.messages)
                 # Direct engine paths need the server identity folded into
                 # memory here so adapters receive one leading system message.

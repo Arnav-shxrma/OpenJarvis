@@ -1121,3 +1121,12 @@
   background: rgba(34, 211, 238, 0.12);
   color: #0891b2;
 }
+
+.hud-task--fail { color: #fca5a5; }
+.hud-plan { list-style: none; margin: 4px 0 0; padding: 0; }
+.hud-plan li { display: flex; gap: 6px; padding: 2px 0; color: rgba(214, 245, 255, 0.55); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hud-plan li span { flex: none; width: 10px; }
+.hud-plan--running { color: #fbbf24 !important; }
+.hud-plan--waiting { color: #fde68a !important; }
+.hud-plan--done { color: #86efac !important; }
+.hud-plan--failed { color: #fca5a5 !important; }
