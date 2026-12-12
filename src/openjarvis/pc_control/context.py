@@ -135,6 +135,7 @@ SESSION = Session()
 class Resolution:
     kind: str  # repeat | entity | none
     phrase: str = ""
+    verb: str = ""
     chosen: Optional[Entity] = None
     action: Optional[Action] = None
     candidates: List[Entity] = field(default_factory=list)
@@ -151,11 +152,11 @@ _VERB_KINDS = [
     (r"summari[sz]e|read|what(?:'s| is) in|open|show|launch|play|delete|remove|trash|move|rename|copy",
      ("file", "folder", "app", "url")),
     (r"fix|debug|solve|retry|look into", ("issue",)),
-    (r"switch to|go (?:back )?to|focus|minimi[sz]e|maximi[sz]e", ("app", "window")),
+    (r"switch (?:back )?to|go (?:back )?to|bring (?:back|up)|focus|minimi[sz]e|maximi[sz]e", ("app", "window")),
 ]
 _PRONOUN = re.compile(
     r"\b(?P<verb>close|quit|exit|kill|shut|summari[sz]e|read|open|show|launch|play|delete|remove|trash|move|"
-    r"rename|copy|fix|debug|solve|retry|switch to|go back to|focus|minimi[sz]e|maximi[sz]e)\b"
+    r"rename|copy|fix|debug|solve|retry|switch (?:back )?to|go back to|bring (?:back|up)|focus|minimi[sz]e|maximi[sz]e)\b"
     r"(?:\s+\w+){0,2}?\s+(?P<ref>it|that(?! is)|this(?! is)|them|those|these|"
     r"the (?:app|application|program|file|document|pdf|folder|one|window|page|site|tab|issue|"
     r"problem|error|bug)(?:\s+(?:i|you|we)\s+(?:just\s+)?(?:opened|found|mentioned|had|saw|launched|"
@@ -213,13 +214,55 @@ def resolve(text: str, session: Session = SESSION) -> Resolution:
     if om:
         idx = _ORDINAL[om.group(1).lower()]
         if -len(batch) <= idx < len(batch):
-            return Resolution("entity", ref, chosen=batch[idx], candidates=batch)
+            return Resolution("entity", ref, verb=verb.lower(), chosen=batch[idx], candidates=batch)
     if len(batch) == 1:
-        return Resolution("entity", ref, chosen=batch[0], candidates=batch)
+        return Resolution("entity", ref, verb=verb.lower(), chosen=batch[0], candidates=batch)
     names = [b.name for b in batch[:4]]
     listing = ", ".join(names[:-1]) + f" or {names[-1]}"
     return Resolution("entity", ref, candidates=batch,
                       question=f"Which one do you mean, sir: {listing}?")
+
+
+def substitute(text: str, res: "Resolution") -> str:
+    """Put the resolved target into the request itself ("open that" -> "open C:\\...\\CV.pdf").
+
+    The small model follows an explicit target far more reliably than a note
+    in the context block.
+    """
+    if res.chosen is None or not res.phrase:
+        return text
+    target = res.chosen.label() if res.chosen.kind in ("file", "folder") else res.chosen.name
+    pat = re.compile(rf"\b{re.escape(res.phrase)}\b", re.I)
+    return pat.sub(lambda _m: target, text, count=1)
+
+
+def direct_call(text: str, res: "Resolution") -> Optional[tuple]:
+    """A resolved target plus an unambiguous verb needs no model: (tool, args).
+
+    Only for whole requests that are just "<verb> <reference>" (e.g. "open the
+    second one", "close it"), so extra instructions still go to the model.
+    """
+    if res.chosen is None or not res.verb:
+        return None
+    rest = re.sub(rf"\b{re.escape(res.phrase)}\b", "", text, count=1, flags=re.I)
+    rest = re.sub(rf"\b{re.escape(res.verb)}\b", "", rest, count=1, flags=re.I)
+    if re.sub(r"\b(please|now|jarvis|sir|for me|can you|could you|back|up|again)\b|\W", "", rest, flags=re.I):
+        return None  # more was asked than verb + target
+    e, v = res.chosen, res.verb
+    if e.kind in ("file", "folder") and e.path and v in ("open", "show", "launch", "play"):
+        return "open_file", {"path": e.path}
+    if e.kind in ("file", "folder") and e.path and v in ("delete", "remove", "trash"):
+        return "delete_file", {"path": e.path}
+    if e.kind == "app" and v in ("close", "quit", "exit", "kill", "shut"):
+        return "close_app", {"name": e.name}
+    if e.kind == "app" and v in ("open", "launch", "show"):
+        return "open_app", {"name": e.name}
+    if e.kind == "app" and re.match(r"switch|go back|bring|focus", v):
+        return "switch_to_window", {"name": e.name}
+    return None
+
+
+_DONE_WORDS = {"open_file": "Opened {t}", "open_app": "{t} is open", "switch_to_window": "{t} is in front"}
 
 
 # --- context for the model ----------------------------------------------------------

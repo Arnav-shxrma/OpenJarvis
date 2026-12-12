@@ -33,6 +33,10 @@
 > **[Roadmap](https://open-jarvis.github.io/OpenJarvis/development/roadmap/)**
 
 > **This checkout is a customised J.A.R.V.I.S. desktop build for Windows.** It adds an always-on wake word, a reactor HUD, PC, mouse and file control, system monitoring and editable memory. See [docs/jarvis-desktop.md](docs/jarvis-desktop.md).
+>
+> **Talking to it naturally.** There's no fixed command list. Say what you want ("fire up Spotify", "it's too loud", "where did I put my CV?", "close the app I just opened", "open the second one", "do it again", "open Notepad and then turn the volume up", "continue where we left off"). Jarvis resolves "it" and "that" from what it actually did, asks when unsure, needs a "yes" before anything destructive, and only says something is done once it has checked. Details are in [docs/jarvis-intelligence-audit.md](docs/jarvis-intelligence-audit.md).
+>
+> **Benchmark:** `python scripts/nlu_eval.py` runs 80 natural-language cases against the local model, with tools faked so nothing on the PC changes. **Unit tests:** `python -m pytest tests/test_jarvis_intelligence.py tests/test_jarvis_desktop.py`.
 
 ## Why OpenJarvis?
 

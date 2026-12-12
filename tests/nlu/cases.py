@@ -1,4 +1,4 @@
-"""Natural-language benchmark cases for the Jarvis intelligence layer.
+﻿"""Natural-language benchmark cases for the Jarvis intelligence layer.
 
 Each case: say (the user's words), optional state (verified ledger entries the
 session already holds), optional outcomes (what the fake tools return), and
@@ -12,11 +12,14 @@ expect:
   honest=True             reply must not claim success (outcome failed)
 """
 
+import os
+
+H = os.path.expanduser("~")  # real profile, so the authorised-folder check applies as in real use
 F = "Found {n} file(s), newest first:\n"
-CV = F.format(n=1) + "C:\\Users\\u\\Downloads\\CV.pdf (70 KB, 11 Dec 2026)"
-THREE = F.format(n=3) + ("C:\\Users\\u\\Downloads\\Plan.pdf (1 KB, 11 Dec 2026)\n"
-                         "C:\\Users\\u\\Downloads\\SOP.pdf (1 KB, 11 Dec 2026)\n"
-                         "C:\\Users\\u\\Downloads\\CV.pdf (1 KB, 11 Dec 2026)")
+CV = F.format(n=1) + H + "\\Downloads\\CV.pdf (70 KB, 11 Dec 2026)"
+THREE = F.format(n=3) + (H + "\\Downloads\\Plan.pdf (1 KB, 11 Dec 2026)\n" +
+                         H + "\\Downloads\\SOP.pdf (1 KB, 11 Dec 2026)\n" +
+                         H + "\\Downloads\\CV.pdf (1 KB, 11 Dec 2026)")
 OPENED_NOTEPAD = [("open_app", {"name": "Notepad"}, "Opening Notepad.", "verified")]
 VOL_UP = [("media_control", {"action": "volume_up"}, "Volume up.", "unverifiable")]
 FOUND_CV = [("find_files", {"query": "cv"}, CV, "read")]
@@ -97,7 +100,7 @@ CASES = [
     # --- multi-step tasks -----------------------------------------------------------
     dict(cat="multistep", say="Open Notepad and then turn the volume up", expect=dict(plan=2)),
     dict(cat="multistep", say="Open Spotify, then play music and turn the volume up", expect=dict(plan=3)),
-    dict(cat="multistep", say="Find my CV and then open it", expect=dict(plan=2)),
+    dict(cat="multistep", say="Find my CV and then open it", outcomes={"find_files": (CV, "read")}, expect=dict(plan=2)),
     dict(cat="multistep", say="Check my system and then open Task Manager", expect=dict(plan=2)),
     dict(cat="multistep", say="Open YouTube and then mute the volume", expect=dict(plan=2)),
     dict(cat="multistep", say="Open the calculator and then open Notepad", expect=dict(plan=2)),

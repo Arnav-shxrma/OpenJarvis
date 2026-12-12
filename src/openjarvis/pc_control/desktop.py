@@ -1,4 +1,4 @@
-"""Desktop tools Jarvis can call: apps, media, windows, Chrome, screen.
+﻿"""Desktop tools Jarvis can call: apps, media, windows, Chrome, screen.
 
 Each tool is a plain function returning a short result string for the model.
 ``TOOLS`` holds the Ollama/OpenAI-style schemas; ``RISKY`` names the tools that
@@ -307,7 +307,7 @@ TOOLS: List[Dict[str, Any]] = [
         {"name": {"type": "string"}}, ["name"]),
     _fn("close_app", "Close all windows of an app (like clicking X).",
         {"name": {"type": "string"}}, ["name"]),
-    _fn("media_control", "Control music/media playback and system volume. action: play, pause, next, previous, stop, volume_up, volume_down, mute.",
+    _fn("media_control", "Control music/media playback and system volume. action: play, pause, next (= skip this song), previous (= go back a song), stop, volume_up, volume_down, mute.",
         {"action": {"type": "string"}, "steps": {"type": "integer", "description": "Volume steps (2% each), default 5"}}, ["action"]),
     _fn("list_open_windows", "List the open application windows. Only when the user asks what is open; "
         "not a way to work out what 'it' or 'that' means.", {}, []),
@@ -444,7 +444,7 @@ def describe(name: str, args: Dict[str, Any]) -> str:
         return f"press {args.get('keys')} in '{winapi.foreground_title()[:50]}'"
     if name == "type_text":
         t = str(args.get("text", ""))
-        return f"type “{t[:60]}{'…' if len(t) > 60 else ''}” into '{winapi.foreground_title()[:50]}'"
+        return f"type â€œ{t[:60]}{'â€¦' if len(t) > 60 else ''}â€ into '{winapi.foreground_title()[:50]}'"
     if name == "chrome_tab":
         return "close the current Chrome tab"
     if name == "coding_task":
@@ -472,5 +472,5 @@ def describe(name: str, args: Dict[str, Any]) -> str:
             return f"organise {args.get('folder') or 'Downloads'}"
     if name == "forget":
         hit = memories.search(str(args.get("query", "")), limit=1)
-        return f"forget “{hit[0]['text']}”" if hit else f"forget anything about {args.get('query')}"
+        return f"forget â€œ{hit[0]['text']}â€" if hit else f"forget anything about {args.get('query')}"
     return f"run {name}"

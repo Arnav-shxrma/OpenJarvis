@@ -1,22 +1,22 @@
-# Jarvis intelligence layer: audit (Phase 0) and proposed design
+﻿# Jarvis intelligence layer: audit (Phase 0) and proposed design
 
 Status: **approved**, with the additional requirements in section 7. Implementation results are in section 8.
 
 ## 1. How a request flows today
 
 ```
-voice → wake listener (server) → Whisper → SSE "command" → page sendMessage()
-text  ─────────────────────────────────────────────────────→ page sendMessage()
-page → POST /v1/chat/completions  (the WHOLE conversation, every turn)
+voice â†’ wake listener (server) â†’ Whisper â†’ SSE "command" â†’ page sendMessage()
+text  â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â†’ page sendMessage()
+page â†’ POST /v1/chat/completions  (the WHOLE conversation, every turn)
   routes.chat_completions
-   ├─ pc_control.router.maybe_handle()
-   │    1. a pending "yes/no" confirmation? → run or cancel the parked action
-   │    2. keyword regex _COMMAND_RE matches (or a 120 s follow-up window is open)?
-   │         └─ action loop: Qwen 4B + SYSTEM + 33 tool schemas + ONLY the last
-   │            message + the newest 20 memories → up to 8 tool rounds
-   │            (non-streamed) → claim guard → reply
-   └─ otherwise: plain chat → memory injection (newest facts + store top-k)
-        → "simple" agent / engine stream, with NO tools
+   â”œâ”€ pc_control.router.maybe_handle()
+   â”‚    1. a pending "yes/no" confirmation? â†’ run or cancel the parked action
+   â”‚    2. keyword regex _COMMAND_RE matches (or a 120 s follow-up window is open)?
+   â”‚         â””â”€ action loop: Qwen 4B + SYSTEM + 33 tool schemas + ONLY the last
+   â”‚            message + the newest 20 memories â†’ up to 8 tool rounds
+   â”‚            (non-streamed) â†’ claim guard â†’ reply
+   â””â”€ otherwise: plain chat â†’ memory injection (newest facts + store top-k)
+        â†’ "simple" agent / engine stream, with NO tools
   after each turn: memory extractor = one extra background Qwen call
 ```
 
@@ -28,7 +28,7 @@ How the two models are used:
 
 | Setup | Correct | Context references resolved | Typical latency |
 |---|---|---|---|
-| **Current router** | **14 / 30** | 0 / 5 (picked Chrome for "close it" after opening Notepad) | 0.8 s/turn, prompt ≈ 3.2k tokens |
+| **Current router** | **14 / 30** | 0 / 5 (picked Chrome for "close it" after opening Notepad) | 0.8 s/turn, prompt â‰ˆ 3.2k tokens |
 | Same Qwen, no keyword gate, last few turns kept | 21 / 30 | 4 / 5 | 0.8 s |
 
 Conclusion: **the 4B model isn't the main bottleneck.** About half the failures come from the plumbing around it. The rest come from missing capabilities and the prompt.
@@ -59,7 +59,7 @@ Everything new goes in `pc_control/` next to the router. The existing tools, saf
 
 ### A. One entry point, no keyword gate (Phases 1 and 3)
 - Every message goes to **one** tool-capable Qwen call. That same call either picks a tool or answers in chat, so it adds **no extra model call.** (Measured: about 0.8 s, the same as today.)
-- A tiny deterministic filter, with no model involved, sends only clearly conversational messages ("thanks", "tell me a joke", "what is…", "explain…") to the streaming chat path, so long answers still stream.
+- A tiny deterministic filter, with no model involved, sends only clearly conversational messages ("thanks", "tell me a joke", "what isâ€¦", "explainâ€¦") to the streaming chat path, so long answers still stream.
 - The current regex stays only as a *hint* in that filter, never as the deciding gate.
 
 ### B. Intent frame (Phase 1)
@@ -79,14 +79,14 @@ Most fields come from deterministic parsing plus the session state. The tool Qwe
 - **Recent entities:** files found, apps opened, URLs.
 - **Active window**, read from the Windows API at no cost.
 - A **deterministic reference resolver.** "it", "that", "the app I just opened", "again" and "the previous issue" map to ledger candidates:
-  - **one** clear candidate → it's passed to the model as a resolved fact;
-  - **none, or several equally likely** → Jarvis asks, and never guesses.
+  - **one** clear candidate â†’ it's passed to the model as a resolved fact;
+  - **none, or several equally likely** â†’ Jarvis asks, and never guesses.
 - The prompt gets a compact "Context" block: the last 3 turns, the 3 most recent verified actions, and only the matching references. It doesn't get the whole chat.
-- **Long-term memory:** only the top 3–5 *relevant* facts (keyword overlap, plus the projects and preferences categories when relevant), not the newest 20. One shared helper serves both paths.
+- **Long-term memory:** only the top 3â€“5 *relevant* facts (keyword overlap, plus the projects and preferences categories when relevant), not the newest 20. One shared helper serves both paths.
 
 ### D. Better tools (Phase 3)
 - **A registry entry per tool:** description, use when, don't use when, examples, output, safety level.
-  - Each prompt sends the full schemas for a **relevance-ranked shortlist** of about 10–12 tools, chosen deterministically from the intent words, examples and context, plus a small core set. That cuts prompt size by about 3×.
+  - Each prompt sends the full schemas for a **relevance-ranked shortlist** of about 10â€“12 tools, chosen deterministically from the intent words, examples and context, plus a small core set. That cuts prompt size by about 3Ã—.
   - If nothing ranks clearly, all tools are sent.
 - **New tools, deterministic, using Windows APIs:**
   - `open_file`: default app, through `os.startfile`.
@@ -94,9 +94,9 @@ Most fields come from deterministic parsing plus the session state. The tool Qwe
   - `repeat_last_action`: replays the last ledger entry. Risky actions still need a new "yes".
   - `resume_task`.
 - **Verifiers after actions:**
-  - `open_app` → a window actually appeared;
-  - `close_app` → its windows are gone;
-  - file operations → the target exists and the source moved.
+  - `open_app` â†’ a window actually appeared;
+  - `close_app` â†’ its windows are gone;
+  - file operations â†’ the target exists and the source moved.
 
   Jarvis only says "done" when the verifier agrees.
 
@@ -150,7 +150,7 @@ The full evaluation and the existing tests run after each step.
 1. **Session-aware context.** Pronouns and references are resolved from *actual state*: the verified action ledger, recently referenced files, apps and URLs, and the window currently in front. Conversation text is used only as a secondary hint.
 2. **Execution verification.** Every state-changing tool has a verifier, and a result is one of `verified`, `failed` or `unverifiable`. Jarvis says something is done only when it's `verified`. For `unverifiable` actions (media keys, typing) it says what it *did* ("I've sent the volume-up key"), never that the outcome happened.
 3. **Confidence-based clarification.** If a reference resolves to zero targets, or to several equally likely ones, the code asks the user before any model call. Unknown apps and files make Jarvis ask, not guess.
-4. **Reactor execution visibility.** The existing HUD Task panel shows each phase (understanding → planning → tool chosen → executing → verifying → done or failed) and the plan's steps. The visual design stays the same.
+4. **Reactor execution visibility.** The existing HUD Task panel shows each phase (understanding â†’ planning â†’ tool chosen â†’ executing â†’ verifying â†’ done or failed) and the plan's steps. The visual design stays the same.
 5. **Memory efficiency.** A deterministic gate skips the memory-extraction model call for turns with no personal information (device commands, small talk). Each request receives only the top relevant memories.
 6. **Safety.** All existing confirmations stay. Bulk file operations (organise, delete, multi-file moves) and every destructive or administrative operation need an explicit "yes". `repeat_last_action` re-asks for anything that needed a "yes" the first time.
 7. **Benchmark.** About 80 cases covering:
@@ -165,3 +165,40 @@ The full evaluation and the existing tests run after each step.
    - unavailable apps and files.
 
    Metrics are reported separately: tool-selection accuracy, unnecessary tool calls, clarification accuracy, wrong actions, and verified task completion.
+
+## 8. Implementation results
+
+### What was built
+| Requirement | Where | Notes |
+|---|---|---|
+| No keyword gate; one tool-capable call per turn | `pc_control/router.py` (`run_turn`, `maybe_handle`) | Obvious small talk still streams via plain chat (`context.is_small_talk`, no model call) |
+| Session ledger, entities, active window | `pc_control/context.py` (`Session`) | Short-term only; separate from long-term memory |
+| Reference resolution from state | `context.resolve` | it / that / this / the app I just opened / the second one / again / the previous issue. None or several candidates â†’ asks; the answer ("the second one") continues the original request |
+| Deterministic dispatch | `context.direct_call` | "open the second one", "close it", "switch back to it" need no model once the target is known; risky ones are still parked |
+| Verification | `pc_control/verify.py` | `verified` / `failed` / `unverifiable` / `read`; `_honest()` replaces any reply that claims success for a failed action |
+| Planning and task state | `pc_control/planner.py` | Deterministic split of "X and then Y"; Groq (capped at 100/day, `JARVIS_GROQ_PLAN_CAP`) only for 20+ word goals with 3+ actions; per-step resolution and verification; `~/.openjarvis/tasks.json`; "continue where we left off" |
+| New capabilities | `open_file`, `open_project` (`pc_control/projects.py`), repeat in code | |
+| Memory efficiency | `memory/service.py` (`worth_extracting`), `context.relevant_memories`, `server/routes.py` | Extraction skipped for non-personal turns; both paths inject only the top 5 relevant facts |
+| HUD visibility | `frontend/.../HudPanels.tsx` | Phase (understanding â†’ choosing tool â†’ executing â†’ verifying â†’ done/failed/waiting for your yes), plan steps with status, verification in the log |
+
+### Benchmark (80 cases, live qwen3.5:4b, tools faked)
+| Metric | Before (old router, 30-case probe) | After |
+|---|---|---|
+| Overall pass | 14/30 (47%) | **79/80 (98.8%)** |
+| Tool-selection accuracy | â€” | **98.0%** (49/50) |
+| Unnecessary tool calls | several | **0%** (0/19) |
+| Clarification accuracy | 1/2 | **100%** (9/9) |
+| Unnecessary clarifications | â€” | **0%** (0/56) |
+| Wrong actions | â€” | **0 of 80** |
+| False completion claims | not measured | **0%** (0/15) |
+| Verified task completion | â€” | **97.6%** (40/41) |
+| Latency | 0.8 s per call | 1.14 s average, 2.16 s p90 (plans have 2â€“3 calls) |
+
+By category: phrasing 19/20, reference 10/10, ambiguous 8/8, small talk 12/12, dangerous 8/8, multi-step 6/6, failure 6/6, false claim 4/4, unavailable 6/6. The one miss ("skip this song" sent as "previous") led to a clearer `media_control` description; a rerun of the phrasing category then scored 20/20.
+
+### Known limitations
+- The benchmark fakes tool results, so it measures understanding and honesty, not whether Windows really did things. The verifiers themselves are unit-tested with fakes and are only partly exercised against real apps.
+- Media keys, typing and raw clicks can't be observed, so they report "unverifiable". Qwen sometimes still phrases those as outcomes ("the volume is up"). Failed actions are always caught.
+- Small-talk detection is pattern-based. An unusual chat phrasing goes to the tool path, which still answers it, just without token streaming.
+- Groq planning is only used when `JARVIS_CODING_API_KEY` is set, and wasn't exercised by the benchmark (all cases were short enough to plan locally).
+- Session context is lost when the server restarts. Task state survives in `tasks.json`.

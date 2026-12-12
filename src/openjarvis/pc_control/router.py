@@ -399,8 +399,12 @@ async def _action_loop(messages: List[Dict[str, Any]], *, model: str, ollama: st
     return _honest("I've done what I could, sir.", trace)
 
 
+_TAG = re.compile(r"\s*\[verification:[^\]]*\]?", re.I)
+
+
 def _honest(text: str, trace: Trace) -> str:
     """Never let a reply claim success for an action whose verification failed."""
+    text = _TAG.sub("", text).strip() or "Done, sir."
     changed = [t for t in trace.tools if t["status"] in ("verified", "failed", "unverifiable")]
     if not changed:
         return text
@@ -507,7 +511,22 @@ async def run_turn(text: str, history: List[Dict[str, str]], *, model: str, olla
         session.add_reply(reply)
         return reply, trace
 
-    # C. References resolved from verified state, never guessed.
+    # C. Multi-step requests get a visible plan (references resolved per step).
+    if resolution is None and not clar:
+        steps = await planner.make_plan(text)
+        if len(steps) >= 2:
+            trace.route = "plan"
+            trace.plan = steps
+            mem = context.relevant_memories(text, facts if facts is not None else [], k=5)
+            system = PERSONA + SYSTEM
+            turns = [t for t in history if t.get("role") in ("user", "assistant") and t.get("content")][-5:-1]
+            reply = await planner.run_plan(text, steps, system=system, turns=turns, model=model, ollama=ollama,
+                                           session=session, executor=executor, trace=trace, chat_fn=chat_fn,
+                                           memories=mem, window=window)
+            session.add_reply(reply)
+            return reply, trace
+
+    # D. References resolved from verified state, never guessed.
     if resolution is None:
         resolution = context.resolve(text, session)
     if resolution.ambiguous:
@@ -539,24 +558,45 @@ async def run_turn(text: str, history: List[Dict[str, str]], *, model: str, olla
         return reply, trace
     if resolution.chosen is not None:
         trace.resolved = f"{resolution.phrase} = {resolution.chosen.label()}"
+        direct = context.direct_call(text, resolution)
+        if direct is not None:
+            # Deterministic: the target is known and the verb is unambiguous.
+            name, args = direct
+            trace.route = "direct"
+            if desktop.is_risky(name, args):
+                prompt = desktop.describe(name, args)
+                STATE.pending = {"name": name, "args": args, "at": time.time(), "prompt": prompt}
+                trace.parked = name
+                ACTIVITY.phase("waiting for your yes")
+                _audit("ask", {"tool": name, "args": args})
+                reply = f"Shall I {prompt}, sir?"
+            else:
+                problem = await (executor or EXECUTOR).precheck(name, args, model, ollama)
+                if problem:
+                    reply = problem
+                else:
+                    await execute(name, args, model=model, ollama=ollama, trace=trace, session=session,
+                                  executor=executor)
+                    st = trace.tools[-1]
+                    target = resolution.chosen.name
+                    if st["status"] == "failed":
+                        reply = f"That didn't work, sir: {st['note'] or 'I could not confirm it'}."
+                    elif st["status"] == "verified":
+                        reply = context._DONE_WORDS.get(name, "Done: {t}").format(t=target) + ", sir."
+                    else:
+                        reply = f"I've asked Windows to open {target}, sir; I can't confirm it from here."
+                ACTIVITY.phase("failed" if trace.tools and trace.tools[-1]["status"] == "failed" else "done")
+            session.add_reply(reply)
+            return reply, trace
 
     mem = context.relevant_memories(text, facts if facts is not None else [], k=5)
     block = context.context_block(session, resolution, mem, window=window)
     system = PERSONA + SYSTEM + ("\n\n" + block if block else "")
     turns = [t for t in history if t.get("role") in ("user", "assistant") and t.get("content")][-5:-1]
 
-    # D. Multi-step requests get a visible plan.
-    steps = await planner.make_plan(text)
-    if len(steps) >= 2:
-        trace.route = "plan"
-        trace.plan = steps
-        reply = await planner.run_plan(text, steps, system=system, turns=turns, model=model, ollama=ollama,
-                                       session=session, executor=executor, trace=trace, chat_fn=chat_fn)
-        session.add_reply(reply)
-        return reply, trace
-
     # E. One tool-capable model call decides: act, ask, or just answer.
-    messages = [{"role": "system", "content": system}] + turns + [{"role": "user", "content": text}]
+    messages = [{"role": "system", "content": system}] + turns + [
+        {"role": "user", "content": context.substitute(text, resolution)}]
     reply = await _action_loop(messages, model=model, ollama=ollama, trace=trace, session=session,
                                executor=executor, chat_fn=chat_fn)
     if not trace.tools and trace.route == "tools":

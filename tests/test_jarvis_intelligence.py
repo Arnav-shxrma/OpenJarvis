@@ -249,3 +249,23 @@ def test_ledger_records_verified_outcomes():
     ex = FakeExec({"open_app": ("Opening Notepad.", "verified")})
     turn("fire up notepad", scripted(("open_app", {"name": "Notepad"}), "Notepad is open, sir."), ex, s)
     assert s.actions[-1].status == "verified" and resolve("close it", s).chosen.name == "Notepad"
+
+
+def test_direct_dispatch_for_resolved_references():
+    res = "Found 3:\nC:\\d\\a.pdf (1)\nC:\\d\\b.pdf (1)\nC:\\d\\c.pdf (1)"
+    s = _session_with(("find_files", {}, res, "read"))
+    r = resolve("open the second one", s)
+    assert context.direct_call("open the second one", r) == ("open_file", {"path": "C:\\d\\b.pdf"})
+    s2 = _session_with(("open_app", {"name": "Notepad"}, "Opening Notepad.", "verified"))
+    assert context.direct_call("switch back to it", resolve("switch back to it", s2)) == \
+        ("switch_to_window", {"name": "Notepad"})
+    assert context.direct_call("close it", resolve("close it", s2)) == ("close_app", {"name": "Notepad"})
+    # extra instructions -> the model handles it
+    assert context.direct_call("open it and read it aloud slowly", resolve("open it and read it aloud slowly", s2)) is None
+
+
+def test_direct_close_is_still_parked():
+    s = _session_with(("open_app", {"name": "Notepad"}, "Opening Notepad.", "verified"))
+    ex = FakeExec()
+    reply, tr = turn("close it", None, ex, s)
+    assert tr.parked == "close_app" and ex.ran == [] and "Notepad" in reply

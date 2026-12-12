@@ -179,8 +179,9 @@ async def make_plan(text: str, *, use_cloud: bool = True) -> List[str]:
 # --- execution ----------------------------------------------------------------------
 
 async def _run_steps(goal: str, *, system: str, turns: List[Dict[str, str]], model: str, ollama: str,
-                     session: Any, executor: Any, trace: Any, chat_fn: Any = None) -> str:
-    from openjarvis.pc_control import router
+                     session: Any, executor: Any, trace: Any, chat_fn: Any = None,
+                     memories: Optional[List[str]] = None, window: Optional[str] = None) -> str:
+    from openjarvis.pc_control import context, router
 
     replies: List[str] = []
     while True:
@@ -193,8 +194,16 @@ async def _run_steps(goal: str, *, system: str, turns: List[Dict[str, str]], mod
         TASKS.mark(i, "running")
         router.ACTIVITY.phase(f"step {i + 1}: {step[:40]}")
         before = len(trace.tools)
-        messages = [{"role": "system", "content": system}] + turns + [{
-            "role": "user", "content": f"Overall request: {goal}\nDo only this step now: {step}"}]
+        # References in a step ("open it") resolve against what earlier steps did.
+        res = context.resolve(step, session)
+        if res.ambiguous:
+            TASKS.mark(i, "failed", "needs clarification")
+            replies.append(res.question)
+            break
+        step_text = context.substitute(step, res)
+        block = context.context_block(session, res, memories or [], window=window)
+        messages = [{"role": "system", "content": system + ("\n\n" + block if block else "")}] + turns + [{
+            "role": "user", "content": f"Overall request: {goal}\nDo only this step now: {step_text}"}]
         reply = await router._action_loop(messages, model=model, ollama=ollama, trace=trace,
                                           session=session, executor=executor, chat_fn=chat_fn)
         new = trace.tools[before:]
@@ -234,12 +243,12 @@ _LAST_CTX: Dict[str, Any] = {}
 async def continue_task(*, model: str, ollama: str, session: Any = None, executor: Any = None,
                         chat_fn: Any = None) -> str:
     from openjarvis.pc_control import router
-    from openjarvis.pc_control.context import SESSION, context_block, Resolution
+    from openjarvis.pc_control.context import SESSION
 
     if not TASKS.task:
         return ""
     session = session if session is not None else SESSION
-    system = router.PERSONA + router.SYSTEM + "\n\n" + context_block(session, Resolution("none"), [])
+    system = router.PERSONA + router.SYSTEM
     return await _run_steps(TASKS.task["goal"], system=system, turns=[], model=model, ollama=ollama,
                             session=session, executor=executor, trace=router.Trace(), chat_fn=chat_fn)
 
