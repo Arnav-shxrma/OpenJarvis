@@ -1,6 +1,7 @@
 import { useAppStore } from '../../lib/store';
 import { useTtsStore, useTtsLevel } from '../../lib/tts';
 import { useMicLevel } from '../../hooks/useSpeech';
+import { useServerWake } from '../../lib/wakeServer';
 
 export type CoreMode = 'standby' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
@@ -18,6 +19,9 @@ export function useCoreMode(): CoreMode {
   const purpose = useMicLevel((s) => s.purpose);
   const streaming = useAppStore((s) => s.streamState.isStreaming);
   const tts = useTtsStore((s) => s.state);
+  const server = useServerWake((s) => (s.connected ? s.state : 'off'));
+  if (server === 'awake') return 'listening';
+  if (server === 'transcribing') return 'transcribing';
   // Background wake-word monitoring is still "standing by" to the user.
   if (micState === 'recording' && purpose === 'command') return 'listening';
   if (micState === 'transcribing' && purpose === 'command') return 'transcribing';
@@ -55,17 +59,23 @@ interface JarvisCoreProps {
  */
 export function JarvisCore({ size = 220, showLabel = true, onClick }: JarvisCoreProps) {
   const mode = useCoreMode();
-  const level = useMicLevel((s) => s.level);
+  const browserLevel = useMicLevel((s) => s.level);
   const purpose = useMicLevel((s) => s.purpose);
   const micState = useMicLevel((s) => s.state);
   const needsGesture = useMicLevel((s) => s.needsGesture);
   const ttsLevel = useTtsLevel((s) => s.level);
-  const waitingForWake = mode === 'standby' && micState !== 'idle' && purpose === 'wake';
+  const server = useServerWake((s) => (s.connected ? s.state : 'off'));
+  const serverLevel = useServerWake((s) => s.level);
+  const serverOn = server !== 'off';
+  const level = serverOn && micState === 'idle' ? serverLevel : browserLevel;
+  const waitingForWake = mode === 'standby'
+    && ((micState !== 'idle' && purpose === 'wake') || server === 'listening');
   const scale = mode === 'listening' ? 1 + level * 0.35
     : mode === 'speaking' ? 1 + ttsLevel * 0.3
     : waitingForWake ? 1 + level * 0.12
     : 1;
   const label = needsGesture ? 'CLICK ANYWHERE TO ACTIVATE'
+    : server === 'error' ? 'MICROPHONE UNAVAILABLE'
     : waitingForWake ? 'SAY “JARVIS”'
     : LABELS[mode];
 

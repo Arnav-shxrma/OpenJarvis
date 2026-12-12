@@ -32,6 +32,8 @@
 >
 > **[Roadmap](https://open-jarvis.github.io/OpenJarvis/development/roadmap/)**
 
+> **This checkout is a customised J.A.R.V.I.S. desktop build for Windows.** It adds an always-on wake word, a reactor HUD, PC, mouse and file control, system monitoring and editable memory. See [docs/jarvis-desktop.md](docs/jarvis-desktop.md).
+
 ## Why OpenJarvis?
 
 Personal AI agents are exploding in popularity, but nearly all of them still route intelligence through cloud APIs. Your "personal" AI continues to depend on someone else's server. At the same time, our [Intelligence Per Watt](https://www.intelligence-per-watt.ai/) research showed that local language models already handle 88.7% of single-turn chat and reasoning queries, with intelligence efficiency improving 5.3× from 2023 to 2025. The models and hardware are increasingly ready. What has been missing is the software stack to make local-first personal AI practical.

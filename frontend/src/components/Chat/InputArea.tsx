@@ -15,6 +15,7 @@ import { MicButton } from './MicButton';
 import { useSpeech, useMicLevel } from '../../hooks/useSpeech';
 import { useTtsStore } from '../../lib/tts';
 import { findWake, playChime, useVoiceCaption } from '../../lib/voice';
+import { onWakeEvent, serverWakeActive, useServerWake, wakePost } from '../../lib/wakeServer';
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -220,7 +221,46 @@ export function InputArea() {
     window.addEventListener('jarvis-shutdown', onShutdown);
     return () => window.removeEventListener('jarvis-shutdown', onShutdown);
   }, [cancelRecording]);
-  const wakeEnabled = wakeWord && speechEnabled && speechAvailable && !shuttingDown;
+  // The server-side listener (always on, works with the tab in the background)
+  // replaces the in-browser Whisper loop whenever it is connected.
+  const serverWake = useServerWake((s) => s.connected && s.state !== 'off');
+  const wakeEnabled = wakeWord && speechEnabled && speechAvailable && !shuttingDown && !serverWake;
+  const serverWakeWanted = wakeWord && speechEnabled && !shuttingDown;
+
+  // Keep the server listener in step with the "Wake word" setting.
+  useEffect(() => {
+    void wakePost('config', { enabled: serverWakeWanted });
+  }, [serverWakeWanted]);
+
+  useEffect(() => {
+    if (!serverWakeWanted) return;
+    return onWakeEvent((ev) => {
+      if (ev.type === 'wake') {
+        // "Jarvis" interrupts whatever Jarvis is saying.
+        useTtsStore.getState().stop();
+        playChime();
+      } else if (ev.type === 'command' && ev.text) {
+        const text = ev.text;
+        useVoiceCaption.setState({ heard: text, heardAt: Date.now() });
+        voiceLoopRef.current = true;
+        if (useAppStore.getState().streamState.isStreaming) {
+          abortRef.current?.abort();
+          setTimeout(() => { void sendRef.current(text); }, 200);
+        } else {
+          void sendRef.current(text);
+        }
+      } else if (ev.type === 'unheard') {
+        if (ev.reason === 'followup') voiceLoopRef.current = false;
+        if (ev.raw) useVoiceCaption.setState({ overheard: ev.raw, overheardAt: Date.now() });
+      }
+    });
+  }, [serverWakeWanted]);
+
+  // Tell the listener while Jarvis is talking, so its own voice can't wake it.
+  useEffect(() => {
+    if (!serverWake) return;
+    void wakePost('speaking', { speaking: ttsState !== 'idle' });
+  }, [ttsState, serverWake]);
   const wakeBusyRef = useRef(false);
 
   const handleWakeUtterance = useCallback(async () => {
@@ -290,7 +330,10 @@ export function InputArea() {
       const settings = useAppStore.getState().settings;
       if (!settings.voiceHandsFree || !settings.speechEnabled) return;
       if (useAppStore.getState().streamState.isStreaming) return;
-      setTimeout(() => { void startListening(); }, 250);
+      setTimeout(() => {
+        if (serverWakeActive()) void wakePost('listen');
+        else void startListening();
+      }, 250);
     });
   }, [startListening]);
 
@@ -320,6 +363,7 @@ export function InputArea() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       voiceLoopRef.current = false;
+      if (serverWakeActive()) void wakePost('cancel');
       if (speechState === 'recording' && useMicLevel.getState().purpose === 'command') cancelRecording();
       useTtsStore.getState().stop();
     };

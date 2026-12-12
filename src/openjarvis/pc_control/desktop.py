@@ -19,7 +19,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 
-from openjarvis.pc_control import winapi
+from openjarvis.pc_control import files, interact, memories, sysmon, winapi
 
 CHROME_CANDIDATES = [
     os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
@@ -325,6 +325,60 @@ TOOLS: List[Dict[str, Any]] = [
         {"keys": {"type": "string"}}, ["keys"]),
     _fn("type_text", "Type text into the focused window.",
         {"text": {"type": "string"}}, ["text"]),
+    _fn("system_status", "Check the computer's health: CPU, GPU and temperature, VRAM, RAM, disk, network, "
+        "battery and which apps use the most memory/CPU. Use for 'why is my computer slow', 'how much VRAM', etc.",
+        {"question": {"type": "string"}}, []),
+    _fn("list_controls", "List the named buttons, links, tabs and fields in the front window (or a named window). "
+        "Use before click_control when unsure of a control's exact name.",
+        {"window": {"type": "string", "description": "App or window title; empty = front window"}}, []),
+    _fn("click_control", "Click a button, link, tab, menu item or field by its visible name, using Windows "
+        "accessibility (precise). Prefer this over click_on_screen.",
+        {"target": {"type": "string", "description": "The control's visible name, e.g. 'Play', 'Settings'"},
+         "window": {"type": "string", "description": "App or window title; empty = front window"},
+         "action": {"type": "string", "description": "click (default), double, or right"}}, ["target"]),
+    _fn("click_on_screen", "Fallback when click_control can't find it: click something described visually "
+        "(e.g. 'the red record button'). Located from a screenshot, so it is approximate.",
+        {"description": {"type": "string"}, "button": {"type": "string", "description": "left or right"},
+         "double": {"type": "boolean"}}, ["description"]),
+    _fn("scroll", "Scroll the window under the mouse. direction: up, down, left, right.",
+        {"direction": {"type": "string"}, "amount": {"type": "integer", "description": "Notches, default 5"}},
+        ["direction"]),
+    _fn("mouse_click", "Click at exact screen pixel coordinates (only when you know them).",
+        {"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string"},
+         "double": {"type": "boolean"}}, ["x", "y"]),
+    _fn("drag", "Drag with the left mouse button from one screen point to another (move, select).",
+        {"x1": {"type": "integer"}, "y1": {"type": "integer"}, "x2": {"type": "integer"}, "y2": {"type": "integer"}},
+        ["x1", "y1", "x2", "y2"]),
+    _fn("window_action", "Minimize, maximize, restore or focus an app's windows.",
+        {"name": {"type": "string"}, "action": {"type": "string"}}, ["name", "action"]),
+    _fn("find_files", "Search the user's files (Desktop, Documents, Downloads, Pictures, Music, Videos, D:) "
+        "by name, extension, age or size.",
+        {"query": {"type": "string", "description": "Part of the name, or a pattern like *.pdf"},
+         "folder": {"type": "string", "description": "Optional folder, e.g. 'Downloads' or a full path"},
+         "extension": {"type": "string"}, "modified_within_days": {"type": "number"},
+         "larger_than_mb": {"type": "number"}}, []),
+    _fn("read_document", "Read a PDF, Word or text file so you can summarise or answer questions about it.",
+        {"path": {"type": "string"}}, ["path"]),
+    _fn("file_info", "Size and date of a file or folder.", {"path": {"type": "string"}}, ["path"]),
+    _fn("copy_file", "Copy a file or folder (never overwrites).",
+        {"source": {"type": "string"}, "destination": {"type": "string"}}, ["source", "destination"]),
+    _fn("move_file", "Move a file or folder (never overwrites).",
+        {"source": {"type": "string"}, "destination": {"type": "string"}}, ["source", "destination"]),
+    _fn("rename_file", "Rename a file or folder.",
+        {"path": {"type": "string"}, "new_name": {"type": "string"}}, ["path", "new_name"]),
+    _fn("create_folder", "Create a folder.", {"path": {"type": "string"}}, ["path"]),
+    _fn("delete_file", "Move a file or folder to the Recycle Bin.", {"path": {"type": "string"}}, ["path"]),
+    _fn("organize_folder", "Sort the loose files in a folder (default Downloads) into subfolders by type.",
+        {"folder": {"type": "string"}}, []),
+    _fn("find_duplicates", "Find duplicate files in a folder (reports only, deletes nothing).",
+        {"folder": {"type": "string"}}, []),
+    _fn("remember", "Save a fact about the user to long-term memory when they ask you to remember something.",
+        {"fact": {"type": "string"}, "category": {"type": "string",
+         "description": "preference, project, task, decision, app, workflow, person or other"}}, ["fact"]),
+    _fn("recall", "Look up what you remember about something (or recent memories if empty).",
+        {"query": {"type": "string"}}, []),
+    _fn("forget", "Delete the stored memory that best matches when the user asks you to forget something.",
+        {"query": {"type": "string"}}, ["query"]),
     _fn("coding_task", "Hand a programming task to the coding agent: debug, fix, run, or explain code in a project folder.",
         {"task": {"type": "string", "description": "What to do, in the user's words"},
          "folder": {"type": "string", "description": "Absolute path of the project folder, e.g. D:\\projects\\app"}},
@@ -338,10 +392,26 @@ FUNCTIONS: Dict[str, Callable[..., str]] = {
     "look_at_screen": look_at_screen,
     # chrome_tab and coding_task are dispatched specially (see router.py).
     "chrome_tab": chrome_tab,
+    "system_status": lambda question="": sysmon.system_report(question),
+    "list_controls": interact.list_controls, "click_control": interact.click_control,
+    "scroll": interact.scroll, "drag": interact.drag, "window_action": interact.window_action,
+    "mouse_click": lambda x, y, button="left", double=False: interact.click_at(x, y, button, bool(double)),
+    "find_files": files.find_files, "read_document": files.read_document, "file_info": files.file_info,
+    "copy_file": files.copy_path, "move_file": files.move_path, "rename_file": files.rename_path,
+    "create_folder": files.create_folder, "delete_file": files.delete_to_recycle_bin,
+    "organize_folder": files.organize_folder, "find_duplicates": files.find_duplicates,
+    "remember": memories.remember, "recall": memories.recall, "forget": memories.forget,
 }
 
 # Tools that change or remove things: never run without the user's "yes".
-RISKY = {"close_app", "press_keys", "type_text", "coding_task"}
+# Permission levels:
+#   read-only   - look, list, search, read, monitor: run immediately
+#   reversible  - open/switch/scroll/minimise/copy/new folder/remember: run immediately
+#   confirm     - RISKY below: closes, types, clicks blind, moves, renames, deletes
+#                 (to Recycle Bin), organises, forgets, runs code: need a "yes"
+#   never       - admin/system changes, permanent deletion: no tool exists
+RISKY = {"close_app", "press_keys", "type_text", "coding_task", "click_on_screen", "mouse_click",
+         "drag", "move_file", "rename_file", "delete_file", "organize_folder", "forget"}
 
 
 def is_risky(name: str, args: Dict[str, Any]) -> bool:
@@ -349,6 +419,10 @@ def is_risky(name: str, args: Dict[str, Any]) -> bool:
         return True
     if name == "chrome_tab" and str(args.get("action", "")).lower() == "close":
         return True
+    if name == "click_control":
+        # Named controls are precise, but "Send", "Delete", "Buy"... can't be undone.
+        label = str(args.get("_label") or args.get("target", ""))
+        return bool(interact.DANGEROUS_LABEL.search(label))
     return False
 
 
@@ -365,4 +439,28 @@ def describe(name: str, args: Dict[str, Any]) -> str:
         return "close the current Chrome tab"
     if name == "coding_task":
         return f"start a coding session in {args.get('folder')} to: {args.get('task')}"
+    if name == "click_control":
+        return f"click '{args.get('_label') or args.get('target')}'"
+    if name == "click_on_screen":
+        pt = args.get("_point")
+        where = f" at {pt[0]}, {pt[1]}" if pt else ""
+        return f"click {args.get('description')}{where} (located from a screenshot, so approximate)"
+    if name == "mouse_click":
+        return f"click at {args.get('x')}, {args.get('y')}"
+    if name == "drag":
+        return f"drag from {args.get('x1')}, {args.get('y1')} to {args.get('x2')}, {args.get('y2')}"
+    if name == "move_file":
+        return f"move {args.get('source')} to {args.get('destination')}"
+    if name == "rename_file":
+        return f"rename {args.get('path')} to {args.get('new_name')}"
+    if name == "delete_file":
+        return f"move {args.get('path')} to the Recycle Bin"
+    if name == "organize_folder":
+        try:
+            return files.describe_organize(str(args.get("folder") or "Downloads"))
+        except Exception:
+            return f"organise {args.get('folder') or 'Downloads'}"
+    if name == "forget":
+        hit = memories.search(str(args.get("query", "")), limit=1)
+        return f"forget “{hit[0]['text']}”" if hit else f"forget anything about {args.get('query')}"
     return f"run {name}"

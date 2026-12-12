@@ -1170,17 +1170,37 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
     if body.speed is not None:
         speed = body.speed
 
-    try:
-        result = await asyncio.to_thread(
-            backend.synthesize,
-            text,
-            voice_id=voice_id,
-            speed=speed,
-            output_format="wav",
+    from openjarvis.speech import edge_fallback
+
+    result = None
+    primary_error: Exception | None = None
+    if not edge_fallback.primary_recently_failed() or not edge_fallback.available():
+        try:
+            result = await asyncio.to_thread(
+                backend.synthesize,
+                text,
+                voice_id=voice_id,
+                speed=speed,
+                output_format="wav",
+            )
+        except Exception as exc:
+            primary_error = exc
+            edge_fallback.mark_primary_failed()
+            logger.warning("Primary speech synthesis failed: %s", exc)
+    if result is None:
+        # e.g. ElevenLabs' free monthly quota is spent: keep Jarvis talking.
+        try:
+            audio = await edge_fallback.synthesize_mp3(text, speed or 1.0)
+        except Exception as exc:
+            logger.exception("Speech synthesis failed (primary and fallback)")
+            raise HTTPException(
+                status_code=500, detail="Speech synthesis failed"
+            ) from (primary_error or exc)
+        return Response(
+            content=audio,
+            media_type="audio/mpeg",
+            headers={"X-Voice-Id": edge_fallback.VOICE, "X-Voice-Fallback": "1"},
         )
-    except Exception as exc:
-        logger.exception("Speech synthesis failed")
-        raise HTTPException(status_code=500, detail="Speech synthesis failed") from exc
 
     return Response(
         content=result.audio,

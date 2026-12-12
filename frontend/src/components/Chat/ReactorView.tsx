@@ -1,9 +1,11 @@
 import { useAppStore } from '../../lib/store';
 import { useTtsLevel } from '../../lib/tts';
 import { useMicLevel } from '../../hooks/useSpeech';
+import { useServerWake } from '../../lib/wakeServer';
 import { useVoiceCaption } from '../../lib/voice';
 import { stripThinkTags, toSpeakableText } from '../../lib/message-text';
 import { JarvisCore, useCoreMode, type CoreMode } from './JarvisCore';
+import { ActivityPanel, SystemPanel } from './HudPanels';
 
 const MODE_COLOR: Record<CoreMode, string> = {
   standby: '34, 211, 238',
@@ -29,7 +31,9 @@ interface ReactorViewProps {
  */
 export function ReactorView({ onListen }: ReactorViewProps) {
   const mode = useCoreMode();
-  const micLevel = useMicLevel((s) => s.level);
+  const browserMic = useMicLevel((s) => s.level);
+  const serverMic = useServerWake((s) => s.level);
+  const micLevel = Math.max(browserMic, serverMic);
   const ttsLevel = useTtsLevel((s) => s.level);
   const messages = useAppStore((s) => s.messages);
   const activeId = useAppStore((s) => s.activeId);
@@ -68,6 +72,8 @@ export function ReactorView({ onListen }: ReactorViewProps) {
     >
       <div className="reactor-view__glow" aria-hidden="true" />
       <div className="reactor-view__rings" aria-hidden="true" />
+      <SystemPanel />
+      <ActivityPanel />
 
       <div className="reactor-view__stage">
         <div className="reactor-view__core" style={{ width: size, height: size }}>
