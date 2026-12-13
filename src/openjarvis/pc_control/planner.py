@@ -205,7 +205,8 @@ async def _run_steps(goal: str, *, system: str, turns: List[Dict[str, str]], mod
         messages = [{"role": "system", "content": system + ("\n\n" + block if block else "")}] + turns + [{
             "role": "user", "content": f"Overall request: {goal}\nDo only this step now: {step_text}"}]
         reply = await router._action_loop(messages, model=model, ollama=ollama, trace=trace,
-                                          session=session, executor=executor, chat_fn=chat_fn)
+                                          session=session, executor=executor, chat_fn=chat_fn,
+                                          user_text=step_text)
         new = trace.tools[before:]
         if trace.parked and router.STATE.pending:
             TASKS.mark(i, "waiting")

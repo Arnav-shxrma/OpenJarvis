@@ -1654,7 +1654,7 @@ def create_agent_manager_router(
     # ── Agent lifecycle ──────────────────────────────────────
 
     @agents_router.get("")
-    async def list_agents():
+    def list_agents():
         return {"agents": manager.list_agents()}
 
     @agents_router.post("")

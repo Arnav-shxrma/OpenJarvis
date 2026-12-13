@@ -136,11 +136,19 @@ def _edit_distance(a: str, b: str) -> int:
     return prev[-1]
 
 
+def _jarvis_core(w: str) -> bool:
+    return 5 <= len(w) <= 8 and w[0] in _NAME_START and _edit_distance(w, "jarvis") <= 2
+
+
 def sounds_like_jarvis(word: str) -> bool:
     w = re.sub(r"[^a-z]", "", word.lower())
-    if not 5 <= len(w) <= 8 or w[0] not in _NAME_START:
-        return False
-    return _edit_distance(w, "jarvis") <= 2
+    if _jarvis_core(w):
+        return True
+    # "Hey Jarvis" run together by Whisper: "kjrvis", "heyjarvis", "okjarvis".
+    for pre in ("hey", "hi", "ok", "k", "h", "a"):
+        if w.startswith(pre) and _jarvis_core(w[len(pre):]):
+            return True
+    return False
 
 
 def mentions_jarvis(text: str) -> bool:

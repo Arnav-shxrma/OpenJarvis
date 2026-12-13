@@ -21,13 +21,20 @@ _SKIP_PRIMARY_S = 15 * 60
 _primary_failed_at = 0.0
 
 
+_skip_for = _SKIP_PRIMARY_S
+
+
 def primary_recently_failed() -> bool:
-    return time.monotonic() - _primary_failed_at < _SKIP_PRIMARY_S
+    return time.monotonic() - _primary_failed_at < _skip_for
 
 
-def mark_primary_failed() -> None:
-    global _primary_failed_at
+def mark_primary_failed(error: object = None) -> None:
+    """Skip the primary voice for a while. Quota/auth errors (HTTP 401/429)
+    won't fix themselves in minutes, so those skip it for 6 hours."""
+    global _primary_failed_at, _skip_for
     _primary_failed_at = time.monotonic()
+    _skip_for = 6 * 3600 if error is not None and any(c in str(error) for c in ("401", "429", "quota")) \
+        else _SKIP_PRIMARY_S
 
 
 def available() -> bool:

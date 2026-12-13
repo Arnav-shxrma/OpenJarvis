@@ -82,6 +82,7 @@ def _run_listener(audio: np.ndarray, transcribe):
     lst = WakeListener(transcribe=transcribe,
                        detector_factory=lambda: WakeDetector(scorer=lambda f: 0.0))
     lst.require_subscriber = False
+    lst._vad = None  # synthetic tones aren't voices; these tests cover the pipeline logic
     lst._emit = lambda e: events.append(e) if e["type"] != "level" else None
     for i in range(0, audio.size - FRAME, FRAME):
         lst._frames.put(audio[i:i + FRAME])
@@ -120,6 +121,8 @@ def test_listener_ignores_other_speech():
 def test_listener_is_silent_without_subscriber():
     lst = WakeListener(transcribe=lambda w, hint=True: "Jarvis",
                        detector_factory=lambda: WakeDetector(scorer=lambda f: 0.0))
+    lst.require_subscriber = True  # opt-in privacy mode (JARVIS_WAKE_REQUIRE_PAGE=1)
+    lst._vad = None
     events = []
     lst._emit = lambda e: events.append(e)
     audio = np.concatenate([np.zeros(16000, np.int16), _tone(1.2), np.zeros(16000, np.int16)])
@@ -215,3 +218,60 @@ def test_risk_levels():
     assert desktop.is_risky("click_control", {"target": "send", "_label": "Send message"})
     for name in ("delete_file", "move_file", "organize_folder", "click_on_screen", "forget", "drag"):
         assert desktop.is_risky(name, {})
+
+
+def test_speaking_flag_expires():
+    lst = WakeListener(transcribe=None, detector_factory=lambda: WakeDetector(scorer=lambda f: 0.0))
+    lst.set_speaking(True, ttl=-1.0)  # already expired (Windows clock ticks are ~15 ms)
+    assert lst.is_speaking is False  # a page that never says "done" can't keep Jarvis deaf
+
+
+def test_strip_wake_handles_misheard_hey():
+    assert strip_wake("K Jarvis Open Notepad") == "Open Notepad"
+    assert strip_wake("A Jarvis, what time is it") == "what time is it"
+    assert strip_wake("open the jar of honey") == "open the jar of honey"
+
+
+def test_vad_rejects_typing_and_accepts_voice_onset():
+    """Real Silero VAD: keyboard clicks are not speech."""
+    lst = WakeListener(transcribe=None, detector_factory=lambda: WakeDetector(scorer=lambda f: 0.0))
+    if lst._vad is None:
+        pytest.skip("VAD model unavailable")
+    rng = np.random.default_rng(0)
+    clicks = rng.normal(0, 40, 16000 * 2)
+    for i in rng.integers(0, clicks.size - 200, 16):
+        clicks[i:i + 200] += rng.normal(0, 2500, 200) * np.exp(-np.arange(200) / 40)
+    clicks = clicks.astype(np.int16)
+    from openjarvis.wake.detector import rms
+    hits = sum(lst._is_speech(clicks[i:i + FRAME], rms(clicks[i:i + FRAME])) for i in range(0, clicks.size - FRAME, FRAME))
+    assert hits <= 2
+
+
+def test_unclaimed_command_is_handled_by_server(monkeypatch):
+    import asyncio as aio
+    from types import SimpleNamespace
+
+    from openjarvis.server import wake_routes as wr
+
+    ran = []
+
+    async def fake_headless(app, lst, text):
+        ran.append(text)
+
+    monkeypatch.setattr(wr, "_run_headless", fake_headless)
+    monkeypatch.setattr(wr, "ACK_WAIT_S", 0.05)
+    app = SimpleNamespace(state=SimpleNamespace(wake_pending={}))
+
+    async def scenario():
+        # 1) nobody claims it -> server handles it
+        app.state.wake_pending["a"] = "waiting"
+        await wr._maybe_handle_here(app, None, {"id": "a", "text": "open notepad"})
+        # 2) a page claims it in time -> server leaves it alone
+        app.state.wake_pending["b"] = "waiting"
+        task = aio.create_task(wr._maybe_handle_here(app, None, {"id": "b", "text": "close it"}))
+        app.state.wake_pending["b"] = "page"
+        await task
+
+    aio.run(scenario())
+    assert ran == ["open notepad"]
+    assert app.state.wake_pending == {}

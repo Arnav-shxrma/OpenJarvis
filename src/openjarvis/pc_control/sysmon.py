@@ -112,7 +112,50 @@ def top_processes(n: int = 8, by: str = "memory") -> list[dict]:
     return rows
 
 
-def snapshot(processes: int = 6) -> dict[str, Any]:
+_cache: dict[str, Any] = {"at": 0.0, "snap": None}
+_sampler: threading.Thread | None = None
+
+
+def _sample_forever() -> None:
+    psutil.cpu_percent(None)
+    _prime_cpu()
+    n = 0
+    while True:
+        time.sleep(2.0)
+        try:
+            prev = _cache["snap"]
+            if prev is None or n % 3 == 0:
+                snap = _snapshot(6, cpu_interval=None)  # full, incl. the ~1 s process walk
+            else:  # cheap refresh (CPU/RAM/GPU/net); keep the last process lists
+                vm = psutil.virtual_memory()
+                snap = dict(prev, cpu_pct=psutil.cpu_percent(None), ram_pct=vm.percent,
+                            ram_used_gb=round((vm.total - vm.available) / 2**30, 1),
+                            gpus=gpu_stats(), net=net_rates())
+            n += 1
+            with _lock:
+                _cache.update(at=time.monotonic(), snap=snap)
+        except Exception:
+            pass
+
+
+def start_sampler() -> None:
+    """Background sampling (every 2 s, ~1% of one core) so answers are instant."""
+    global _sampler
+    if _sampler is None or not _sampler.is_alive():
+        _sampler = threading.Thread(target=_sample_forever, name="jarvis-sysmon", daemon=True)
+        _sampler.start()
+
+
+def snapshot(processes: int = 6, max_age: float = 10.0) -> dict[str, Any]:
+    start_sampler()
+    with _lock:
+        snap, at = _cache["snap"], _cache["at"]
+    if snap is not None and time.monotonic() - at <= max_age:
+        return snap
+    return _snapshot(processes, cpu_interval=0.3)
+
+
+def _snapshot(processes: int = 6, cpu_interval: float | None = 0.3) -> dict[str, Any]:
     vm = psutil.virtual_memory()
     sysdrive = os.environ.get("SystemDrive", "C:") + "\\"
     disks = []
@@ -127,7 +170,7 @@ def snapshot(processes: int = 6) -> dict[str, Any]:
                       "total_gb": round(u.total / 2**30, 1), "pct": u.percent})
     batt = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
     return {
-        "cpu_pct": psutil.cpu_percent(interval=0.3),
+        "cpu_pct": psutil.cpu_percent(interval=cpu_interval),
         "cpu_freq_mhz": round(psutil.cpu_freq().current) if psutil.cpu_freq() else None,
         "ram_used_gb": round((vm.total - vm.available) / 2**30, 1),
         "ram_total_gb": round(vm.total / 2**30, 1),
@@ -154,8 +197,6 @@ def _prime_cpu() -> None:
 
 def system_report(question: str = "") -> str:
     """Plain-language facts for the model to phrase an answer from."""
-    _prime_cpu()
-    time.sleep(0.5)
     s = snapshot(5)
     lines = [
         f"CPU {s['cpu_pct']:.0f}% busy.",

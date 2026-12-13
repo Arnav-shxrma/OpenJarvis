@@ -1432,7 +1432,7 @@ async def reload_cloud_engine(request: Request):
 
 
 @router.get("/v1/savings")
-async def savings(request: Request):
+def savings(request: Request):
     """Return savings summary compared to cloud providers.
 
     Only includes telemetry from the current server session so that
@@ -1526,7 +1526,7 @@ async def server_info(request: Request):
 
 
 @router.get("/health")
-async def health(request: Request):
+def health(request: Request):
     """Health check endpoint."""
     engine = request.app.state.engine
     healthy = engine.health()

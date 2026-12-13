@@ -133,8 +133,12 @@ def _check(tool: str, args: Dict[str, Any], result: str, snap: Dict[str, Any], t
         return "failed", f"still open: {left[0][:60]}" + (" (it may be asking to save)" if left else "")
     if tool in ("open_file", "open_project"):
         old = snap.get("hwnds", set())
-        ok = _poll(lambda: any(w.hwnd not in old for w in _wins()), timeout)
-        return ("verified", "a window opened") if ok else ("unverifiable", "asked Windows to open it; no new window seen yet")
+        stem = Path(str(a.get("path") or a.get("name") or "")).stem.lower()
+        # A PDF often opens as a tab in an existing browser window: a title
+        # containing the file name counts as well as a brand-new window.
+        ok = _poll(lambda: any(w.hwnd not in old or (stem and stem in w.title.lower()) for w in _wins()),
+                   min(timeout, 3.0), step=0.25)
+        return ("verified", "it is open") if ok else ("unverifiable", "asked Windows to open it; no window seen yet")
     if tool == "chrome_open":
         ok = _poll(lambda: any(w.process.lower() == "chrome.exe" for w in _wins()), timeout)
         return ("verified", "Chrome is showing it") if ok else ("failed", "no Chrome window found")

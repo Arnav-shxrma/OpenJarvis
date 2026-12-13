@@ -11,7 +11,10 @@ import { create } from 'zustand';
 export type ServerWakeState = 'off' | 'listening' | 'awake' | 'transcribing' | 'error';
 
 export interface WakeEvent {
-  type: 'state' | 'wake' | 'command' | 'unheard' | 'level';
+  type: 'state' | 'wake' | 'command' | 'unheard' | 'level' | 'server_turn' | 'server_reply';
+  id?: string;
+  reply?: string;
+  phase?: string;
   state?: ServerWakeState;
   reason?: string;
   text?: string;
@@ -23,10 +26,29 @@ export interface WakeEvent {
 
 export const useServerWake = create<{
   connected: boolean;
+  /** The server has a wake listener at all (decided once, not per connection blip). */
+  available: boolean;
+  /** /v1/wake/status has answered (until then, nobody may open a browser mic). */
+  checked: boolean;
   state: ServerWakeState;
   level: number;
   error: string;
-}>(() => ({ connected: false, state: 'off', level: 0, error: '' }));
+}>(() => ({ connected: false, available: false, checked: false, state: 'off', level: 0, error: '' }));
+
+// Ask once whether the server can listen; a dropped stream later must NOT
+// switch the page back to in-browser listening (that fought for the mic).
+if (typeof window !== 'undefined') {
+  const check = (attempt: number) => {
+    fetch('/v1/wake/status').then((r) => (r.ok ? r.json() : null)).then((j) => {
+      useServerWake.setState({ available: Boolean(j?.available), checked: true });
+    }).catch(() => {
+      // Server still starting: try again rather than falling back to the browser mic.
+      if (attempt < 20) setTimeout(() => check(attempt + 1), 1500);
+      else useServerWake.setState({ checked: true });
+    });
+  };
+  check(0);
+}
 
 const HEADERS = { 'Content-Type': 'application/json', 'X-Jarvis-Action': 'wake' };
 
@@ -39,10 +61,22 @@ export async function wakePost(path: 'speaking' | 'listen' | 'cancel' | 'config'
   }
 }
 
+/** Claim a heard command. False = the server is already handling it itself. */
+export async function claimCommand(id: string | undefined): Promise<boolean> {
+  if (!id) return true; // older server: no handshake
+  try {
+    const r = await fetch('/v1/wake/ack', { method: 'POST', headers: HEADERS, body: JSON.stringify({ id }) });
+    if (!r.ok) return r.status === 404; // no ack route -> old server -> take it
+    return Boolean((await r.json()).ok);
+  } catch {
+    return false;
+  }
+}
+
 /** True when the server listener is connected and running. */
 export function serverWakeActive(): boolean {
   const s = useServerWake.getState();
-  return s.connected && s.state !== 'off';
+  return s.available && s.state !== 'off';
 }
 
 type Listener = (e: WakeEvent) => void;
@@ -54,7 +88,7 @@ function connect(): void {
   if (source || typeof EventSource === 'undefined') return;
   const es = new EventSource('/v1/wake/events');
   source = es;
-  es.onopen = () => useServerWake.setState({ connected: true, error: '' });
+  es.onopen = () => useServerWake.setState({ connected: true, available: true, error: '' });
   es.onmessage = (msg) => {
     let ev: WakeEvent;
     try {
@@ -72,11 +106,14 @@ function connect(): void {
     listeners.forEach((l) => l(ev));
   };
   es.onerror = () => {
-    // 503 (not available) or server restarting: back off and try again.
-    es.close();
-    source = null;
-    useServerWake.setState({ connected: false, state: 'off' });
-    if (!retry) retry = setTimeout(() => { retry = null; if (listeners.size) connect(); }, 5000);
+    // Let EventSource reconnect by itself (server sends `retry: 2000`); its
+    // native retry isn't throttled like timers in background tabs are.
+    useServerWake.setState({ connected: false });
+    if (es.readyState === EventSource.CLOSED) {
+      // Fatal (e.g. 503): rebuild, with a timer as the last resort.
+      source = null;
+      if (!retry) retry = setTimeout(() => { retry = null; if (listeners.size) connect(); }, 3000);
+    }
   };
 }
 

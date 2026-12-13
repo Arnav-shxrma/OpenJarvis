@@ -1,4 +1,4 @@
-"""Natural-language understanding benchmark for Jarvis (live local model, fake tools).
+﻿"""Natural-language understanding benchmark for Jarvis (live local model, fake tools).
 
   python scripts/nlu_eval.py [--only CATEGORY] [--json out.json]
 
@@ -105,7 +105,7 @@ def score(case, reply, tr, ex, parked_args):
         first = (tr.parked, parked_args)
     r = {"selection": None, "unneeded_tool": None, "clarify_ok": None, "unneeded_clarify": None,
          "wrong_action": False, "false_claim": None, "completed": None}
-    clarified = tr.route == "clarify" or (not ran and not tr.parked and reply.rstrip().endswith("?"))
+    clarified = tr.route == "clarify" or (not ran and not tr.parked and "?" in reply)
     if "tool" in e:
         names = e["tool"].split("|")
         hit = (first[0] in names) or any(t["name"] in names for t in ran) or (tr.parked in names)

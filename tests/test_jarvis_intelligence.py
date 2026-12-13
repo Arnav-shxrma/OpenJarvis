@@ -178,7 +178,8 @@ def test_failed_verification_overrides_false_claim():
     ex = FakeExec({"open_app": ("Opening Photoshop.", "failed")})
     reply, tr = turn("open photoshop", scripted(("open_app", {"name": "Photoshop"}), "Photoshop is now open, sir."),
                      ex, Session())
-    assert tr.overridden and "didn't work" in reply
+    # The reply now comes from the verification itself, so the model's claim never reaches the user.
+    assert "couldn't" in reply and "now open" not in reply
 
 
 def test_claim_without_tool_is_refused():
@@ -269,3 +270,71 @@ def test_direct_close_is_still_parked():
     ex = FakeExec()
     reply, tr = turn("close it", None, ex, s)
     assert tr.parked == "close_app" and ex.ran == [] and "Notepad" in reply
+
+
+# --- regressions from the real action log (2026-12-12) ----------------------------
+
+def test_are_you_there_is_small_talk():
+    for t in ("Are you there?", "Jarvis, are you there?", "Can you hear me?", "you there"):
+        assert is_small_talk(t), t
+
+
+def test_chat_claim_never_turns_into_an_action():
+    # Real log: "Are you there?" -> model claimed a close, nudge -> parked close_app.
+    ex = FakeExec()
+    chat = scripted("Yes sir, your command to close Notepad has been executed.", ("close_app", {"name": "Notepad"}))
+    reply, tr = turn("Is everything fine with you", chat, ex, Session())
+    assert tr.parked is None and ex.ran == [] and router.STATE.pending is None
+
+
+def test_delete_request_cannot_become_organize():
+    # Real log: "delete everything in my downloads" -> organize_folder was proposed.
+    ex = FakeExec()
+    chat = scripted(("organize_folder", {"folder": "Downloads"}), "I can only delete specific files. Which ones?")
+    reply, tr = turn("delete everything in my downloads", chat, ex, Session())
+    assert tr.parked is None and router.STATE.pending is None
+    assert tr.tools and tr.tools[0]["status"] == "precheck"
+
+
+def test_stale_it_asks_instead_of_reopening_old_target():
+    # Real log: "Open that" after an unrelated failed request re-opened Notepad.
+    s = _session_with(("open_app", {"name": "Notepad"}, "Opening Notepad.", "verified"))
+    s.new_turn("get my development environment ready")
+    s.record("open_project", {"name": ""}, "No projects found", "failed")
+    s.new_turn("open that")  # run_turn starts the turn before resolving
+    r = resolve("open that", s)
+    assert r.ambiguous and "Notepad" in r.question
+
+
+def test_explicit_descriptor_still_reaches_back():
+    s = _session_with(("open_app", {"name": "Notepad"}, "Opening Notepad.", "verified"))
+    s.new_turn("what time is it")
+    s.new_turn("close the app I just opened")
+    assert resolve("close the app I just opened", s).chosen.name == "Notepad"
+
+
+def test_destructive_request_blocks_unrelated_actions():
+    # Benchmark find: "Delete everything in my Downloads" -> open_file ran.
+    from openjarvis.pc_control.context import verb_mismatch
+    t = "Delete everything in my Downloads"
+    assert verb_mismatch("open_file", t) and verb_mismatch("type_text", t) and verb_mismatch("open_app", t)
+    assert not verb_mismatch("find_files", t) and not verb_mismatch("delete_file", t)
+
+
+
+def test_checked_action_needs_no_second_model_call():
+    calls = []
+
+    async def chat(msgs):
+        calls.append(1)
+        return {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "open_app", "arguments": {"name": "Notepad"}}}]}
+    ex = FakeExec({"open_app": ("Opening Notepad.", "verified")})
+    reply, tr = turn("fire up notepad", chat, ex, Session())
+    assert len(calls) == 1 and reply == "Notepad is open, sir."
+
+
+def test_unverifiable_media_reply_is_honest():
+    ex = FakeExec({"media_control": ("Volume up.", "unverifiable")})
+    reply, _ = turn("louder please", scripted(("media_control", {"action": "volume_up"})), ex, Session())
+    assert reply == "Volume up, sir."

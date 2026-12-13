@@ -15,7 +15,7 @@ import { MicButton } from './MicButton';
 import { useSpeech, useMicLevel } from '../../hooks/useSpeech';
 import { useTtsStore } from '../../lib/tts';
 import { findWake, playChime, useVoiceCaption } from '../../lib/voice';
-import { onWakeEvent, serverWakeActive, useServerWake, wakePost } from '../../lib/wakeServer';
+import { claimCommand, onWakeEvent, serverWakeActive, useServerWake, wakePost } from '../../lib/wakeServer';
 import type {
   ChatMessage,
   MessageTelemetry,
@@ -223,14 +223,23 @@ export function InputArea() {
   }, [cancelRecording]);
   // The server-side listener (always on, works with the tab in the background)
   // replaces the in-browser Whisper loop whenever it is connected.
-  const serverWake = useServerWake((s) => s.connected && s.state !== 'off');
-  const wakeEnabled = wakeWord && speechEnabled && speechAvailable && !shuttingDown && !serverWake;
+  // If the server can listen, the browser never opens its own wake mic (two
+  // listeners fought over the mic and the browser one dies in background tabs).
+  const serverWake = useServerWake((s) => s.available);
+  const wakeChecked = useServerWake((s) => s.checked);
+  const wakeEnabled = wakeWord && speechEnabled && speechAvailable && !shuttingDown && !serverWake && wakeChecked;
   const serverWakeWanted = wakeWord && speechEnabled && !shuttingDown;
 
-  // Keep the server listener in step with the "Wake word" setting.
+  // Keep the server listener in step with the "Wake word" setting. Only an
+  // actual change of the setting may switch it off: merely opening a page
+  // (e.g. a stale tab on the other origin with different settings) must not.
+  const prevWanted = useRef<boolean | null>(null);
   useEffect(() => {
-    void wakePost('config', { enabled: serverWakeWanted });
-  }, [serverWakeWanted]);
+    const prev = prevWanted.current;
+    prevWanted.current = serverWakeWanted;
+    if (serverWakeWanted) void wakePost('config', { enabled: true });
+    else if (prev === true && wakeWord === false) void wakePost('config', { enabled: false });
+  }, [serverWakeWanted, wakeWord]);
 
   useEffect(() => {
     if (!serverWakeWanted) return;
@@ -241,6 +250,21 @@ export function InputArea() {
         playChime();
       } else if (ev.type === 'command' && ev.text) {
         const text = ev.text;
+        void claimCommand(ev.id).then((mine) => {
+          if (!mine) return; // the server handled it (this tab was too slow / frozen)
+          handleCommand(text);
+        });
+      } else if (ev.type === 'server_reply' && ev.text) {
+        // Spoken by the server while this tab was asleep: keep the transcript whole.
+        let convId = useAppStore.getState().activeId;
+        if (!convId) convId = createConversation(useAppStore.getState().selectedModel);
+        addMessage(convId, { id: generateId(), role: 'user', content: ev.text, timestamp: Date.now() });
+        addMessage(convId, { id: generateId(), role: 'assistant', content: ev.reply ?? '', timestamp: Date.now() });
+        useVoiceCaption.setState({ heard: ev.text, heardAt: Date.now() });
+      }
+    });
+
+    function handleCommand(text: string) {
         useVoiceCaption.setState({ heard: text, heardAt: Date.now() });
         voiceLoopRef.current = true;
         if (useAppStore.getState().streamState.isStreaming) {
@@ -249,7 +273,13 @@ export function InputArea() {
         } else {
           void sendRef.current(text);
         }
-      } else if (ev.type === 'unheard') {
+    }
+  }, [serverWakeWanted]);
+
+  useEffect(() => {
+    if (!serverWakeWanted) return;
+    return onWakeEvent((ev) => {
+      if (ev.type === 'unheard') {
         if (ev.reason === 'followup') voiceLoopRef.current = false;
         if (ev.raw) useVoiceCaption.setState({ overheard: ev.raw, overheardAt: Date.now() });
       }
@@ -259,7 +289,9 @@ export function InputArea() {
   // Tell the listener while Jarvis is talking, so its own voice can't wake it.
   useEffect(() => {
     if (!serverWake) return;
-    void wakePost('speaking', { speaking: ttsState !== 'idle' });
+    // Only real playback counts; while audio is still being generated the
+    // server already knows (it sized a speaking window from the audio length).
+    void wakePost('speaking', { speaking: ttsState === 'speaking' });
   }, [ttsState, serverWake]);
   const wakeBusyRef = useRef(false);
 
@@ -330,10 +362,11 @@ export function InputArea() {
       const settings = useAppStore.getState().settings;
       if (!settings.voiceHandsFree || !settings.speechEnabled) return;
       if (useAppStore.getState().streamState.isStreaming) return;
-      setTimeout(() => {
-        if (serverWakeActive()) void wakePost('listen');
-        else void startListening();
-      }, 250);
+      if (serverWakeActive()) {
+        void wakePost('listen'); // playback has ended: hear the follow-up right away
+      } else {
+        setTimeout(() => { void startListening(); }, 250);
+      }
     });
   }, [startListening]);
 

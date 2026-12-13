@@ -103,7 +103,7 @@ def _raise_agent_tool_failure(result: Any, *, not_found: bool = False) -> None:
 
 
 @agents_router.get("")
-async def list_agents(request: Request):
+def list_agents(request: Request):
     """List available agent types and running agents."""
     try:
         from openjarvis.tools.agent_tools import AgentListTool
@@ -488,7 +488,7 @@ def _telemetry_db_path(request: Request) -> Path:
 
 
 @telemetry_router.get("/stats")
-async def telemetry_stats(request: Request):
+def telemetry_stats(request: Request):
     """Get aggregated telemetry statistics."""
     try:
         from dataclasses import asdict
@@ -515,7 +515,7 @@ async def telemetry_stats(request: Request):
 
 
 @telemetry_router.get("/energy")
-async def telemetry_energy(request: Request):
+def telemetry_energy(request: Request):
     """Get energy monitoring data."""
     try:
         from openjarvis.telemetry.aggregator import TelemetryAggregator
@@ -1185,7 +1185,7 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
             )
         except Exception as exc:
             primary_error = exc
-            edge_fallback.mark_primary_failed()
+            edge_fallback.mark_primary_failed(exc)
             logger.warning("Primary speech synthesis failed: %s", exc)
     if result is None:
         # e.g. ElevenLabs' free monthly quota is spent: keep Jarvis talking.
@@ -1196,12 +1196,14 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
             raise HTTPException(
                 status_code=500, detail="Speech synthesis failed"
             ) from (primary_error or exc)
+        _mark_speaking(request, len(audio) * 8 / 48000)  # edge mp3: 48 kbit/s
         return Response(
             content=audio,
             media_type="audio/mpeg",
             headers={"X-Voice-Id": edge_fallback.VOICE, "X-Voice-Fallback": "1"},
         )
 
+    _mark_speaking(request, max(0.0, len(result.audio) - 44) / (2 * (result.sample_rate or 24000)))
     return Response(
         content=result.audio,
         media_type="audio/wav",
@@ -1210,6 +1212,15 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
             "X-Sample-Rate": str(result.sample_rate),
         },
     )
+
+
+def _mark_speaking(request: Request, seconds: float) -> None:
+    """Tell the wake listener Jarvis is about to talk, for as long as the audio
+    lasts (+ playback start-up allowance). The page's "playback ended" signal
+    clears it sooner; nothing depends on the page to clear it eventually."""
+    lst = getattr(request.app.state, "wake_listener", None)
+    if lst is not None and hasattr(lst, "set_speaking"):
+        lst.set_speaking(True, ttl=seconds + 2.0)
 
 
 @speech_router.get("/tts/health")

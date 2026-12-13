@@ -1,4 +1,4 @@
-"""Route PC-control requests away from plain chat, and gate risky actions.
+﻿"""Route PC-control requests away from plain chat, and gate risky actions.
 
 Flow for each chat request (before the normal chat path):
 
@@ -272,7 +272,8 @@ NUDGE = ("You have not called any tool, so nothing has happened yet. If the user
          "If you need more information, ask one short question.")
 
 PERSONA = ("You are J.A.R.V.I.S., a calm, witty British AI butler. You can chat, joke and answer general "
-           "questions directly without tools; use tools only to act on or inspect the user's PC, files or memory.\n")
+           "questions directly without tools; use tools only to act on or inspect the user's PC, files or memory. "
+           "Your replies are spoken aloud: keep them to one or two short sentences unless the user asks for detail.\n")
 
 
 # --- execution with verification ------------------------------------------------
@@ -339,8 +340,12 @@ def _parse_args(raw: Any) -> Dict[str, Any]:
 
 async def _action_loop(messages: List[Dict[str, Any]], *, model: str, ollama: str,
                        trace: Optional[Trace] = None, session: Any = None, executor: Any = None,
-                       chat_fn: Any = None) -> str:
-    from openjarvis.pc_control.context import SESSION
+                       chat_fn: Any = None, user_text: str = "") -> str:
+    from openjarvis.pc_control.context import SESSION, is_actionish, verb_mismatch
+
+    if not user_text:
+        user_text = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
+    actionish = is_actionish(user_text)
 
     trace = trace if trace is not None else Trace()
     session = session if session is not None else SESSION
@@ -366,14 +371,23 @@ async def _action_loop(messages: List[Dict[str, Any]], *, model: str, ollama: st
             text = (msg.get("content") or "").strip()
             if not used_tool and not nudged and _CLAIMS_ACTION.search(text):
                 nudged = True
-                _audit("nudge", {"claimed": text[:120]})
+                _audit("nudge", {"claimed": text[:120], "actionish": actionish})
                 messages.append({"role": "assistant", "content": text})
-                messages.append({"role": "system", "content": NUDGE})
+                if actionish:
+                    messages.append({"role": "system", "content": NUDGE})
+                else:
+                    # Chat ("are you there?"), not a command: answer it; never act on old turns.
+                    messages.append({"role": "system", "content": (
+                        "The user did not ask for any action. Reply conversationally in one short sentence, "
+                        "without claiming or offering any action and without calling tools.")})
                 continue
             if not used_tool and _CLAIMS_ACTION.search(text):
                 trace.overridden = True
                 return "I wasn't able to do that, sir. Could you say it another way?"
             return _honest(text or "Done, sir.", trace)
+        if nudged and not actionish:
+            trace.overridden = True
+            return "I'm here, sir."  # refused to act after a chat-only nudge
         used_tool = True
         messages.append(msg)
         for call in calls:
@@ -381,6 +395,10 @@ async def _action_loop(messages: List[Dict[str, Any]], *, model: str, ollama: st
             name = fn.get("name", "")
             args = _parse_args(fn.get("arguments"))
             problem = await executor.precheck(name, args, model, ollama)
+            if not problem and user_text and verb_mismatch(name, user_text):
+                problem = (f"The user's words were \"{user_text[:120]}\". They did not ask to {name.replace('_', ' ')}. "
+                           "Pick the tool that matches what they actually asked for, or ask what they want.")
+                _audit("mismatch", {"tool": name, "said": user_text[:80]})
             if problem:
                 trace.tools.append({"name": name, "args": args, "status": "precheck", "note": problem[:120]})
                 messages.append({"role": "tool", "tool_name": name, "content": problem})
@@ -396,7 +414,52 @@ async def _action_loop(messages: List[Dict[str, Any]], *, model: str, ollama: st
             content = await execute(name, args, model=model, ollama=ollama, trace=trace,
                                     session=session, executor=executor)
             messages.append({"role": "tool", "tool_name": name, "content": content})
+        # A state-changing tool ran and was checked: answer from the check
+        # itself. Saves a model call (~0.5-0.8 s) and stops unrequested
+        # follow-on actions (e.g. an extra blank tab after opening a site).
+        done = [t for t in trace.tools[-len(calls):] if t["status"] in ("verified", "failed", "unverifiable")]
+        if done and all(c.get("function", {}).get("name") not in _READ_ONLY for c in calls):
+            return finish_reply(done, trace)
     return _honest("I've done what I could, sir.", trace)
+
+
+_READ_ONLY = {"list_open_windows", "look_at_screen", "look_through_camera", "system_status", "list_controls",
+              "find_files", "read_document", "file_info", "find_duplicates", "recall"}
+_MEDIA = {"play": "Playing", "pause": "Paused", "next": "Skipped to the next track", "previous": "Back to the previous track",
+          "stop": "Stopped", "volume_up": "Volume up", "volume_down": "Volume down", "mute": "Muted",
+          "unmute": "Unmuted"}
+
+
+def finish_reply(done: List[Dict[str, Any]], trace: Trace) -> str:
+    """Deterministic spoken result for checked actions (never claims a failure)."""
+    parts = []
+    for t in done:
+        a, st, note = t["args"], t["status"], t.get("note", "")
+        target = a.get("name") or a.get("target") or a.get("path") or a.get("folder") or a.get("label") or ""
+        target = str(target).replace("/", "\\").rsplit("\\", 1)[-1] if t["name"] in ("open_file", "move_file") else target
+        if st == "failed":
+            parts.append(f"I couldn't {t['name'].replace('_', ' ')}{(' ' + target) if target else ''}: {note or 'it did not work'}.")
+            continue
+        n = t["name"]
+        if n == "media_control":
+            parts.append(_MEDIA.get(str(a.get("action", "")).lower(), "Done") + ", sir.")
+        elif n == "open_app":
+            parts.append(f"{target} is open, sir." if st == "verified" else f"I've asked Windows to open {target}, sir.")
+        elif n == "close_app":
+            parts.append(f"{target} is closed, sir.")
+        elif n == "chrome_open":
+            parts.append(f"Opened {target} in Chrome, sir.")
+        elif n in ("switch_to_window", "window_action"):
+            parts.append(f"{target} is in front, sir." if n == "switch_to_window" else f"Done, {target} {a.get('action', '')}d.")
+        elif n == "open_file":
+            parts.append(f"Opened {target}, sir." if st == "verified" else f"I've asked Windows to open {target}, sir.")
+        elif n == "remember":
+            parts.append("I'll remember that, sir.")
+        elif n == "click_control":
+            parts.append(f"Clicked {a.get('_label') or a.get('target')}, sir.")
+        else:
+            parts.append("Done, sir." if st == "verified" else "Sent, sir; I can't confirm the result from here.")
+    return _honest(" ".join(parts), trace)
 
 
 _TAG = re.compile(r"\s*\[verification:[^\]]*\]?", re.I)
@@ -552,7 +615,8 @@ async def run_turn(text: str, history: List[Dict[str, str]], *, model: str, olla
                                 session=session, executor=executor)
         st = trace.tools[-1]
         result = content.split("\n[verification:")[0]
-        reply = result if st["status"] != "failed" else f"That didn't work this time, sir: {st['note']}."
+        reply = ("Done again, sir." if st["status"] == "verified" else "Sent again, sir.") \
+            if st["status"] != "failed" else f"That didn't work this time, sir: {st['note']}."
         session.add_reply(reply)
         ACTIVITY.phase("done")
         return reply, trace
@@ -598,9 +662,9 @@ async def run_turn(text: str, history: List[Dict[str, str]], *, model: str, olla
     messages = [{"role": "system", "content": system}] + turns + [
         {"role": "user", "content": context.substitute(text, resolution)}]
     reply = await _action_loop(messages, model=model, ollama=ollama, trace=trace, session=session,
-                               executor=executor, chat_fn=chat_fn)
+                               executor=executor, chat_fn=chat_fn, user_text=text)
     if not trace.tools and trace.route == "tools":
-        trace.route = "chat" if not reply.rstrip().endswith("?") else "clarify"
+        trace.route = "clarify" if "?" in reply else "chat"
     if trace.route != "confirm":
         ACTIVITY.phase("failed" if any(t["status"] == "failed" for t in trace.tools) else "done")
     session.add_reply(reply)
@@ -635,7 +699,7 @@ async def maybe_handle(req, request):
             ACTIVITY.phase("cancelled")
             return await _respond(req.stream, model, _const("Very well, sir. I won't."))
         expired = time.time() - pending["at"] > PENDING_TTL_S
-        if not expired and not pending.get("reasked") and not _COMMAND_RE.search(text):
+        if not expired and not pending.get("reasked") and not context.is_actionish(text):
             pending["reasked"] = True
             STATE.pending = pending
             _audit("reask", {"tool": pending["name"], "heard": text[:80]})

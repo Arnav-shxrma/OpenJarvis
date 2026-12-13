@@ -430,7 +430,7 @@ def create_connectors_router():
     # ------------------------------------------------------------------
 
     @router.get("")
-    async def list_connectors():
+    def list_connectors():
         """List all registered connectors with their connection status."""
         _ensure_connectors_registered()
         results = []

@@ -313,9 +313,11 @@ TOOLS: List[Dict[str, Any]] = [
         "not a way to work out what 'it' or 'that' means.", {}, []),
     _fn("switch_to_window", "Bring an open window to the front by app or title, e.g. 'Chrome', 'Apple Music'.",
         {"name": {"type": "string"}}, ["name"]),
-    _fn("chrome_open", "Open a website or a Google search in a new Chrome tab. target: a URL like youtube.com, or search words.",
+    _fn("chrome_open", "Open a website or a Google search in a NEW Chrome tab (it makes the tab itself; don't call "
+        "chrome_tab first). target: a URL like youtube.com, or search words.",
         {"target": {"type": "string"}}, ["target"]),
-    _fn("chrome_tab", "Control Chrome tabs. action: next, previous, new, close, reopen, last, goto (with number 1-8).",
+    _fn("chrome_tab", "Control Chrome tabs. action: next, previous, new (an EMPTY tab only, when no site is named), "
+        "close, reopen, last, goto (with number 1-8).",
         {"action": {"type": "string"}, "number": {"type": "integer"}}, ["action"]),
     _fn("look_at_screen", "Take a screenshot and answer a question about what is on the user's screen. Use only "
         "when the user asks about their screen; never to open, close or find things.",

@@ -75,12 +75,109 @@ def install(app, speech_backend) -> None:
         app.state.wake_listener = None
         return
     app.state.wake_listener = lst
+    app.state.wake_pending = {}
+    try:  # warm system telemetry so "why is my PC slow?" answers instantly
+        from openjarvis.pc_control import sysmon
+
+        sysmon.start_sampler()
+    except Exception:
+        pass
     if os.environ.get("JARVIS_WAKE", "1") != "0":
         lst.start()
 
+    @app.on_event("startup")
+    async def _start_dispatcher() -> None:
+        app.state.wake_dispatcher = asyncio.create_task(_dispatch_loop(app, lst))
+        _start_stall_watchdog(asyncio.get_running_loop())
+
     @app.on_event("shutdown")
     async def _stop_wake() -> None:
+        task = getattr(app.state, "wake_dispatcher", None)
+        if task:
+            task.cancel()
         lst.stop()
+
+
+# --- headless handling: commands no page picked up ---------------------------------
+
+ACK_WAIT_S = float(os.environ.get("JARVIS_WAKE_ACK_S", "1.5"))
+
+
+async def _dispatch_loop(app, lst) -> None:
+    """Watch heard commands; if no page claims one quickly, handle it here.
+
+    A Jarvis tab that is in the background, minimised, frozen by Chrome or
+    closed must not make voice commands disappear.
+    """
+    q = lst.subscribe()
+    while True:
+        ev = await q.get()
+        if ev.get("type") == "command" and ev.get("id"):
+            app.state.wake_pending[ev["id"]] = "waiting"
+            asyncio.create_task(_maybe_handle_here(app, lst, ev))
+
+
+async def _maybe_handle_here(app, lst, ev) -> None:
+    await asyncio.sleep(ACK_WAIT_S)
+    pend = app.state.wake_pending
+    if pend.get(ev["id"]) != "waiting":
+        pend.pop(ev["id"], None)
+        return  # a page took it
+    pend[ev["id"]] = "server"
+    try:
+        await _run_headless(app, lst, ev["text"])
+    except Exception:
+        log.exception("Headless voice command failed")
+    finally:
+        pend.pop(ev["id"], None)
+
+
+def _port(app) -> int:
+    try:
+        return int(app.state.config.server.port)
+    except Exception:
+        return int(os.environ.get("JARVIS_PORT", "8000"))
+
+
+async def _run_headless(app, lst, text: str) -> None:
+    import httpx
+
+    base = f"http://127.0.0.1:{_port(app)}"
+    lst._emit({"type": "server_turn", "phase": "thinking", "text": text})
+    async with httpx.AsyncClient(timeout=300) as c:
+        r = await c.post(f"{base}/v1/chat/completions", json={
+            "model": app.state.model, "stream": False,
+            "messages": [{"role": "user", "content": text}]})
+        r.raise_for_status()
+        reply = r.json()["choices"][0]["message"]["content"] or ""
+        lst._emit({"type": "server_reply", "text": text, "reply": reply})
+        if not reply.strip():
+            return
+        t = await c.post(f"{base}/v1/speech/synthesize", json={"text": reply[:1500]})
+        audio = t.content if t.status_code == 200 else b""
+    if audio:
+        lst.set_speaking(True, ttl=120)
+        try:
+            await asyncio.to_thread(_play, audio)  # returns when playback really ends
+        finally:
+            lst.set_speaking(False)
+    if reply.rstrip().endswith("?"):
+        lst.listen_now()  # e.g. "Shall I close Notepad, sir?" -> hear the yes/no
+
+
+def _play(audio: bytes) -> None:
+    """Decode WAV/MP3 bytes and play them on the default output device."""
+    import io
+
+    import av
+    import numpy as np
+    import sounddevice as sd
+
+    container = av.open(io.BytesIO(audio))
+    res = av.AudioResampler(format="flt", layout="mono", rate=24000)
+    chunks = [f.to_ndarray().reshape(-1) for fr in container.decode(audio=0) for f in res.resample(fr)]
+    if chunks:
+        sd.play(np.concatenate(chunks), 24000, blocking=True)
 
 
 @wake_router.get("/status")
@@ -146,8 +243,21 @@ async def speaking(request: Request) -> dict:
     _check(request, post=True)
     lst = _listener(request)
     body = await request.json()
-    lst.speaking = bool(body.get("speaking"))
+    lst.set_speaking(bool(body.get("speaking")))
     return {"speaking": lst.speaking}
+
+
+@wake_router.post("/ack")
+async def ack(request: Request) -> dict:
+    """A page claims a heard command. False = the server already took it."""
+    _check(request, post=True)
+    body = await request.json()
+    pend = getattr(request.app.state, "wake_pending", {})
+    cid = str(body.get("id", ""))
+    if pend.get(cid) == "waiting":
+        pend[cid] = "page"
+        return {"ok": True}
+    return {"ok": cid not in pend and False}
 
 
 @wake_router.post("/listen")
@@ -165,3 +275,45 @@ async def cancel(request: Request) -> dict:
     _check(request, post=True)
     _listener(request).cancel()
     return {"ok": True}
+
+
+def _start_stall_watchdog(loop, threshold: float = 0.5) -> None:
+    """Log every thread's stack when the server's event loop stops responding.
+
+    A blocked loop delays everything (voice commands, "playback ended",
+    the HUD). This finds the culprit in the real app: ~/.openjarvis/stalls.log.
+    """
+    import sys
+    import threading
+    import time
+    import traceback
+    from pathlib import Path
+
+    path = Path.home() / ".openjarvis" / "stalls.log"
+    state = {"ok": time.monotonic(), "last_dump": 0.0}
+
+    def ping() -> None:
+        state["ok"] = time.monotonic()
+
+    def watch() -> None:
+        while True:
+            time.sleep(0.1)
+            try:
+                loop.call_soon_threadsafe(ping)
+            except RuntimeError:
+                return  # loop closed
+            lag = time.monotonic() - state["ok"]
+            if lag > threshold and time.monotonic() - state["last_dump"] > 5:
+                state["last_dump"] = time.monotonic()
+                names = {t.ident: t.name for t in threading.enumerate()}
+                lines = [f"=== {time.strftime('%H:%M:%S')} event loop blocked {lag:.2f}s"]
+                for ident, frame in sys._current_frames().items():
+                    lines.append(f"--- {names.get(ident, ident)}")
+                    lines.extend(x.rstrip() for x in traceback.format_stack(frame)[-8:])
+                try:
+                    with open(path, "a", encoding="utf-8") as fh:
+                        fh.write("\n".join(lines) + "\n")
+                except OSError:
+                    pass
+
+    threading.Thread(target=watch, name="jarvis-stall-watchdog", daemon=True).start()

@@ -207,6 +207,19 @@ def resolve(text: str, session: Session = SESSION) -> Resolution:
     # Ordinals pick from the newest batch ("the second one").
     om = re.search(r"\b(first|second|third|last)\b", ref, re.I)
     latest_turn = max(e.turn for e in cands)
+    bare = ref.lower() in ("it", "that", "this", "them", "those", "these")
+    if bare and not om and latest_turn < session.turn - 1:
+        # "it" means the thing we were just dealing with. If that was further
+        # back (another request came in between), don't guess: ask.
+        newest = []
+        for e in sorted(cands, key=lambda e: -e.at):
+            if e.label() not in {n.label() for n in newest}:
+                newest.append(e)
+        newest = newest[:3]
+        names = [n.name for n in newest]
+        listing = names[0] if len(names) == 1 else ", ".join(names[:-1]) + f" or {names[-1]}"
+        return Resolution("entity", ref, verb=verb.lower(), candidates=newest,
+                          question=f"Just to be sure, sir: do you mean {listing}?")
     batch = []
     for e in cands:
         if e.turn == latest_turn and e.label() not in {b.label() for b in batch}:
@@ -260,6 +273,47 @@ def direct_call(text: str, res: "Resolution") -> Optional[tuple]:
     if e.kind == "app" and re.match(r"switch|go back|bring|focus", v):
         return "switch_to_window", {"name": e.name}
     return None
+
+
+# Tools that change things, and the words a user would actually use for them.
+# A mismatch ("delete everything" -> organize_folder) is refused before it can
+# even be proposed: similar-sounding requests must not become different actions.
+_TOOL_VERBS = {
+    "delete_file": r"delete|remove|erase|trash|bin|get rid|wipe|clear out|clean out",
+    "organize_folder": r"organi[sz]e|tidy|sort|arrange|clean ?up|declutter|group",
+    "move_file": r"move|put|transfer|relocate|send .* to|drag",
+    "rename_file": r"rename|call it|change (?:the )?name",
+    "copy_file": r"copy|duplicate|back ?up",
+    "close_app": r"close|quit|exit|kill|shut|end|stop|get rid",
+    "type_text": r"type|write|enter|fill|put .* text|say .* in",
+    "press_keys": r"press|hit|shortcut|save|undo|redo|refresh|reload|select all|copy|paste|cut|tab|enter|escape|key",
+    "forget": r"forget|delete|remove|erase|wipe|clear",
+    "click_on_screen": r"click|press|tap|hit|select|choose|close|open|play|pause",
+    "mouse_click": r"click|press|tap|hit|select",
+    "drag": r"drag|move|select|slide",
+}
+
+
+_DESTRUCTIVE = re.compile(r"\b(delete|remove|erase|wipe|format|trash|destroy|uninstall|get rid of|clear out)\b", re.I)
+_READ_ONLY_TOOLS = {"list_open_windows", "look_at_screen", "look_through_camera", "system_status", "list_controls",
+                    "find_files", "read_document", "file_info", "find_duplicates", "recall"}
+
+
+def verb_mismatch(tool: str, user_text: str) -> bool:
+    # A destructive request may only lead to looking around or the matching
+    # (confirmed) delete: never to opening, typing or clicking things.
+    if _DESTRUCTIVE.search(user_text) and tool not in _READ_ONLY_TOOLS | {"delete_file", "forget"}:
+        return True
+    pat = _TOOL_VERBS.get(tool)
+    return bool(pat) and not re.search(rf"\b(?:{pat})", user_text, re.I)
+
+
+def is_actionish(text: str) -> bool:
+    """Does the user's message ask for something to be done on the PC?"""
+    return bool(_DEVICE.search(text) or re.search(
+        r"\b(open|close|quit|delete|move|copy|rename|find|search|play|pause|skip|mute|switch|click|type|press|"
+        r"organi[sz]e|tidy|launch|fire up|check|show|read|summari[sz]e|turn|set|make it|minimi|maximi|"
+        r"take me|go to|bring|remember|forget|look)\b", text, re.I))
 
 
 _DONE_WORDS = {"open_file": "Opened {t}", "open_app": "{t} is open", "switch_to_window": "{t} is in front"}
@@ -339,6 +393,8 @@ _DEVICE = re.compile(
 )
 _SMALLTALK = re.compile(
     r"^\W*(hi|hello|hey|yo|good (?:morning|afternoon|evening|night)|thanks?|thank you|cheers|"
+    r"(?:jarvis,?\s*)?(?:are you|you) (?:there|awake|listening|ok(?:ay)?|alive)|can you hear me|"
+    r"jarvis\W*$|you'?re (?:the best|great|awesome|funny)|good (?:job|work)|well done|never ?mind|"
     r"how are you|what'?s up|who are you|tell me (?:a|another) (?:joke|story|fact)|"
     r"(?:what|who|when|where|why) (?:is|are|was|were|did) (?!(?:my|this|that|on|in my)\b)|"
     r"explain|define|what does .+ mean|write (?:me )?(?:a|an) |translate|how (?:do|does|can) (?:i|you|one) "

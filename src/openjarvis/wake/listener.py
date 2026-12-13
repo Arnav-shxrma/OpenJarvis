@@ -46,8 +46,21 @@ _LEADING_WAKE = re.compile(
 
 
 def strip_wake(text: str) -> str:
-    """Remove a leading "(hey) Jarvis," from a transcript."""
-    return _LEADING_WAKE.sub("", text.strip(), count=1).strip()
+    """Remove a leading "(hey) Jarvis," from a transcript.
+
+    Whisper sometimes renders "Hey" as "K", "A" or "Hi", so any jarvis-like
+    word within the first three words ends the wake phrase.
+    """
+    t = _LEADING_WAKE.sub("", text.strip(), count=1).strip()
+    if t != text.strip():
+        return t
+    from openjarvis.wake.detector import sounds_like_jarvis
+
+    words = list(re.finditer(r"[A-Za-z']+", text))
+    for m in words[:3]:
+        if sounds_like_jarvis(m.group(0)):
+            return re.sub(r"^\W+", "", text[m.end():]).strip()
+    return text.strip()
 
 
 def speech_gate(noise_floor: float) -> float:
@@ -92,10 +105,14 @@ class _Endpointer:
         self.speech_frames = 0
         self.silence = 0
 
-    def feed(self, level: float) -> Optional[str]:
-        """Return None to keep recording, else 'done' or 'no_speech'."""
+    def feed(self, level: float, is_speech: Optional[bool] = None) -> Optional[str]:
+        """Return None to keep recording, else 'done' or 'no_speech'.
+
+        ``is_speech`` (from the voice-activity model) overrides the volume
+        test, so typing, fans and music don't keep a command "open".
+        """
         self.frames += 1
-        if level >= self.threshold:
+        if (level >= self.threshold) if is_speech is None else is_speech:
             self.speech_frames += 1
             self.silence = 0
         else:
@@ -127,9 +144,15 @@ class WakeListener:
         self.last_error = ""
         self.last_transcript = ""
         self.detections = 0
+        self.checks = 0  # stage-2 Whisper wake checks run (cost of ambient speech/noise)
+        self.restarts = 0
         self.speaking = False
-        # Only act on audio while a Jarvis page is connected to receive it.
-        self.require_subscriber = True
+        # Listen whenever enabled, page or not: a background, minimised or
+        # frozen browser tab must not make Jarvis deaf. (JARVIS_WAKE_REQUIRE_PAGE=1
+        # restores the old "only while a page is open" behaviour.)
+        import os as _os
+
+        self.require_subscriber = _os.environ.get("JARVIS_WAKE_REQUIRE_PAGE") == "1"
         self._subs: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue]] = []
         self._subs_lock = threading.Lock()
         self._frames: "queue.Queue[np.ndarray]" = queue.Queue(maxsize=200)
@@ -139,6 +162,16 @@ class WakeListener:
         self._thread: Optional[threading.Thread] = None
         self._noise = 0.01
         self._last_level_emit = 0.0
+        self._vad = None
+        self.vad_threshold = 0.5
+        self.speaking_until = 0.0  # server-side expiry of the "Jarvis is talking" flag
+        self.resumed_at = 0.0
+        try:
+            from openwakeword.vad import VAD
+
+            self._vad = VAD()
+        except Exception as exc:  # fall back to the volume gate
+            log.info("Voice-activity model unavailable (%s); using volume gate", exc)
 
     # ---- pub/sub ------------------------------------------------------
     def subscribe(self) -> asyncio.Queue:
@@ -203,8 +236,12 @@ class WakeListener:
             "running": self.running,
             "state": self.state,
             "threshold": self.threshold,
-            "speaking": self.speaking,
+            "speaking": self.is_speaking,
             "detections": self.detections,
+            "checks": self.checks,
+            "restarts": self.restarts,
+            "vad": self._vad is not None,
+            "require_page": self.require_subscriber,
             "last_error": self.last_error,
             "last_transcript": self.last_transcript,
         }
@@ -258,6 +295,7 @@ class WakeListener:
             except Exception as exc:
                 self.last_error = f"{type(exc).__name__}: {exc}"
                 log.warning("Wake listener error, retrying: %s", self.last_error)
+                self.restarts += 1
                 self._set_state("error", error=self.last_error)
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, 15.0)
@@ -291,6 +329,7 @@ class WakeListener:
         silent_run = 99
         win: Optional[dict] = None
         last_check = 0.0
+        was_speaking = False
         while not self._stop.is_set():
             if self._followup.is_set():
                 self._followup.clear()
@@ -304,15 +343,28 @@ class WakeListener:
             self._maybe_level(level)
             if self.require_subscriber and not self._subs:
                 win = None
-                continue  # no Jarvis page open: hear nothing, act on nothing
+                continue  # opt-in privacy mode: only act while a Jarvis page is open
             preroll.append(frame)
             if len(preroll) > 32:  # ~2.5 s
                 preroll.pop(0)
-            speech = level >= speech_gate(self._noise)
-            hit = detector.process(frame, speaking=self.speaking)
+            speaking = self.is_speaking
+            if was_speaking and not speaking:
+                # Jarvis just finished talking: forget its voice so it can't
+                # trigger anything, and treat the next speech as a fresh start
+                # (the user may talk the instant playback ends).
+                preroll.clear()
+                win = None
+                detector.reset()
+                self._reset_vad()
+                silent_run = 99
+                self.resumed_at = time.monotonic()
+                self._emit({"type": "state", "state": "listening", "resumed": True})
+            was_speaking = speaking
+            speech = self._is_speech(frame, level)
+            hit = detector.process(frame, speaking=speaking)
             if win is None:
-                onset = speech and silent_run >= 6 and not self.speaking
-                if onset or (hit and (not self.speaking or hit.kind == "strong")):
+                onset = speech and silent_run >= 5 and not speaking
+                if onset or (hit and (not speaking or hit.kind == "strong")):
                     win = {"frames": 1, "speech": int(speech), "sil": 0,
                            "score": hit.score if hit else 0.0}
             else:
@@ -328,7 +380,8 @@ class WakeListener:
                 if win["frames"] >= 20 or ended or (win["speech"] < 2 and win["sil"] >= 6):
                     w, win = win, None
                     now = time.monotonic()
-                    if w["speech"] >= 2 and now - last_check >= 0.8:
+                    rearm = ended  # a pause ended this window: next speech is a fresh start ("Hey... Jarvis")
+                    if w["speech"] >= 2 and now - last_check >= 0.4:
                         last_check = now
                         window = preroll[-min(len(preroll), w["frames"] + 4):]
                         if self._is_addressed(window):
@@ -339,12 +392,16 @@ class WakeListener:
                             preroll.clear()
                             silent_run = 0
                             continue
+                    if rearm:
+                        silent_run = 99
+                        continue
             silent_run = 0 if speech else silent_run + 1
 
     def _is_addressed(self, window: list) -> bool:
         """Stage 2: does this utterance start with "(hey) Jarvis"?"""
         if self._transcribe is None:
             return False
+        self.checks += 1
         try:
             # No "Jarvis" hint here: the hint makes Whisper hallucinate the
             # name in noise ("service" -> "Jarvis").
@@ -357,6 +414,34 @@ class WakeListener:
         log.debug("Wake check %s: %r", "accepted" if ok else "rejected", heard)
         return ok
 
+    def _is_speech(self, frame: np.ndarray, level: float) -> bool:
+        """Human voice in this frame? Silero VAD (~0.5 ms) with a volume floor."""
+        if level < 0.0015:
+            return False
+        if self._vad is None:
+            return level >= speech_gate(self._noise)
+        try:
+            return float(self._vad.predict(frame)) >= self.vad_threshold
+        except Exception:
+            return level >= speech_gate(self._noise)
+
+    def _reset_vad(self) -> None:
+        try:
+            if self._vad is not None and hasattr(self._vad, "reset_states"):
+                self._vad.reset_states()
+        except Exception:
+            pass
+
+    @property
+    def is_speaking(self) -> bool:
+        if self.speaking and time.monotonic() > self.speaking_until:
+            self.speaking = False  # the page never said it finished: don't stay deaf
+        return self.speaking
+
+    def set_speaking(self, on: bool, ttl: float = 45.0) -> None:
+        self.speaking = on
+        self.speaking_until = time.monotonic() + ttl if on else 0.0
+
     def _maybe_level(self, level: float) -> None:
         now = time.monotonic()
         if now - self._last_level_emit >= 0.1:
@@ -367,7 +452,7 @@ class WakeListener:
         self._cancel.clear()
         self._set_state("awake", reason=reason)
         ep = _Endpointer(
-            self._noise, end_silence_s=1.1,
+            self._noise, end_silence_s=0.8 if self._vad is not None else 1.1,
             no_speech_s=5.0 if reason == "wake" else 7.0, max_s=15.0,
         )
         chunks = list(preroll)
@@ -384,7 +469,7 @@ class WakeListener:
             chunks.append(frame)
             level = rms(frame)
             self._maybe_level(level)
-            result = ep.feed(level)
+            result = ep.feed(level, self._is_speech(frame, level) if self._vad is not None else None)
         detector.reset()
         if result in ("cancel", None):
             self._set_state("listening")
@@ -402,7 +487,10 @@ class WakeListener:
         text = strip_wake(raw)
         self.last_transcript = raw
         if text and len(re.sub(r"\W", "", text)) >= 2:
-            self._emit({"type": "command", "text": text, "raw": raw, "reason": reason})
+            import uuid as _uuid
+
+            self._emit({"type": "command", "id": _uuid.uuid4().hex[:12], "text": text, "raw": raw,
+                        "reason": reason})
         elif reason == "wake":
             # Just "Jarvis" on its own: now listen for the actual command.
             self._capture(detector, preroll=[], reason="command")
