@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import threading
 from typing import Any, List, Optional
 
@@ -37,6 +38,22 @@ _BLOCKING_THREAT_LEVELS = frozenset({"high", "critical"})
 
 # Sentinel pushed onto the queue to wake the worker for shutdown.
 _STOP = object()
+
+
+_PERSONAL = re.compile(
+    r"\b(i|i'?m|i am|i'?ve|my|mine|me|we|our)\b.*\b(like|love|hate|prefer|enjoy|want|need|work|working|"
+    r"study|studying|live|living|from|name|called|birthday|favou?rite|project|wife|husband|partner|girlfriend|"
+    r"boyfriend|friend|mom|mum|dad|brother|sister|family|job|boss|school|college|university|allergic|usually|"
+    r"always|never|plan|planning|goal|deadline|meeting|exam|use|using)\b|"
+    r"\b(remember|call me|note that|don'?t forget|for future reference)\b",
+    re.IGNORECASE,
+)
+
+
+def worth_extracting(user_text: str) -> bool:
+    """Cheap gate before the extraction model call: is there anything personal?"""
+    t = user_text.strip()
+    return len(t.split()) >= 4 and bool(_PERSONAL.search(t))
 
 
 class MemoryService:
@@ -108,6 +125,10 @@ class MemoryService:
         if not self._running.is_set():
             return False
         if not user_text or not user_text.strip():
+            return False
+        if not worth_extracting(user_text):
+            # No personal information in this turn (a device command, small
+            # talk, a general question): skip the extraction model call.
             return False
         try:
             self._queue.put_nowait((user_text, assistant_text))

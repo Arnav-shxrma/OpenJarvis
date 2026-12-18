@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { synthesizeSpeech, fetchTtsHealth } from './api';
 import { toSpeakableText } from './message-text';
+import { getAudioContext, ensureAudioRunning } from './audio';
 
 export type TtsState = 'idle' | 'loading' | 'speaking';
 
@@ -36,6 +37,59 @@ let controller: AbortController | null = null;
 let token = 0;
 let healthProbe: Promise<void> | null = null;
 
+/** Loudness (0..1) of the reply being spoken, for the reactor HUD. */
+export const useTtsLevel = create<{ level: number }>(() => ({ level: 0 }));
+
+let levelTimer: ReturnType<typeof setInterval> | null = null;
+let bufferSource: AudioBufferSourceNode | null = null;
+
+function startLevelMeter(analyser: AnalyserNode): void {
+  const buf = new Float32Array(analyser.fftSize);
+  if (levelTimer) clearInterval(levelTimer);
+  levelTimer = setInterval(() => {
+    analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+    useTtsLevel.setState({ level: Math.min(1, Math.sqrt(sum / buf.length) * 5) });
+  }, 50);
+}
+
+function detachLevelMeter(): void {
+  if (levelTimer) {
+    clearInterval(levelTimer);
+    levelTimer = null;
+  }
+  useTtsLevel.setState({ level: 0 });
+}
+
+/**
+ * Play a reply through the shared (already running) AudioContext. Returns a
+ * promise that resolves when playback ends, or null if Web Audio can't be
+ * used right now (caller falls back to an <audio> element).
+ */
+async function playViaWebAudio(blob: Blob): Promise<{ ended: Promise<void> } | null> {
+  if (!(await ensureAudioRunning())) return null;
+  const ctx = getAudioContext();
+  if (!ctx) return null;
+  const data = await blob.arrayBuffer();
+  const decoded = await ctx.decodeAudioData(data);
+  const src = ctx.createBufferSource();
+  src.buffer = decoded;
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 512;
+  src.connect(analyser);
+  analyser.connect(ctx.destination);
+  bufferSource = src;
+  startLevelMeter(analyser);
+  const ended = new Promise<void>((resolve) => {
+    src.onended = () => resolve();
+  });
+  src.start();
+  // Wrapped in an object: returning the bare promise from an async function
+  // would make callers wait for playback to END instead of start.
+  return { ended };
+}
+
 /** Only a stream ending in the active conversation may trigger autoplay. */
 export function shouldAutoplayFinishedReply(
   previousStreamingConversationId: string | null,
@@ -53,6 +107,13 @@ export function shouldAutoplayFinishedReply(
 }
 
 function teardown(): void {
+  detachLevelMeter();
+  if (bufferSource) {
+    bufferSource.onended = null;
+    try { bufferSource.stop(); } catch { /* not started */ }
+    try { bufferSource.disconnect(); } catch { /* already gone */ }
+    bufferSource = null;
+  }
   if (audio) {
     // Detach first: clearing src re-runs the media load algorithm, which fails
     // on an empty source and dispatches an `error` event. With the handler
@@ -116,6 +177,20 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
       const blob = await synthesizeSpeech(trimmed, { signal: ac.signal });
       if (mine !== token) return;
 
+      // Preferred: the shared Web Audio context (audible even when the page
+      // was never clicked, as long as the mic has been running).
+      const playback = await playViaWebAudio(blob).catch(() => null);
+      if (mine !== token) return;
+      if (playback) {
+        set({ state: 'speaking', speakingId: id });
+        await playback.ended;
+        if (mine !== token) return;
+        teardown();
+        set({ state: 'idle', speakingId: null });
+        return;
+      }
+
+      // Fallback: a plain <audio> element.
       const url = URL.createObjectURL(blob);
       objectUrl = url;
       const el = new Audio(url);
@@ -138,6 +213,16 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
       if (mine !== token) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
       teardown();
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        // Chrome blocked sound because the page was never clicked.
+        set({
+          state: 'idle',
+          speakingId: null,
+          error: 'Click anywhere on the page once to let Jarvis speak',
+          errorId: id,
+        });
+        return;
+      }
       set({
         state: 'idle',
         speakingId: null,

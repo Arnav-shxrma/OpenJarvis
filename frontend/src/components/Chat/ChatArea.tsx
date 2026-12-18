@@ -6,7 +6,15 @@ import { StreamingDots } from './StreamingDots';
 import { useAppStore } from '../../lib/store';
 import { shouldAutoplayFinishedReply, useTtsStore } from '../../lib/tts';
 import { stripThinkTags } from '../../lib/message-text';
-import { Sparkles, PanelRightOpen, PanelRightClose, Database, MessageSquare, X } from 'lucide-react';
+import { PanelRightOpen, PanelRightClose, Database, MessageSquare, X, Orbit } from 'lucide-react';
+import { ReactorView } from './ReactorView';
+import { ShutdownButton } from '../ShutdownButton';
+import { JarvisCore } from './JarvisCore';
+
+/** Ask the input bar to start listening (it owns the microphone). */
+function requestListen() {
+  window.dispatchEvent(new CustomEvent('jarvis-listen'));
+}
 import { listConnectors } from '../../lib/connectors-api';
 
 function getGreeting(): string {
@@ -131,11 +139,32 @@ export function ChatArea() {
   const isEmpty = messages.length === 0 && !isCurrentChatStreaming;
 
   const PanelIcon = systemPanelOpen ? PanelRightClose : PanelRightOpen;
+  const selectedModel = useAppStore((s) => s.selectedModel);
+  const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
+  const reactorView = useAppStore((s) => s.settings.reactorView);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const toggleView = () => updateSettings({ reactorView: !reactorView });
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full hud-frame relative">
       {/* Toggle bar */}
-      <div className="flex items-center justify-end px-3 py-1.5 shrink-0">
+      <div className="flex items-center justify-between px-3 py-1.5 shrink-0">
+        {!isEmpty && !reactorView ? (
+          <div className="jarvis-header-core">
+            <JarvisCore size={46} showLabel={false} onClick={speechEnabled ? requestListen : undefined} />
+            <span className="jarvis-subtitle" style={{ letterSpacing: '0.35em', color: 'var(--color-accent)' }}>J.A.R.V.I.S.</span>
+          </div>
+        ) : <span />}
+        <div className="flex items-center gap-2">
+        <ShutdownButton />
+        <button
+          type="button"
+          className="view-toggle"
+          onClick={toggleView}
+          title={reactorView ? 'Show the chat transcript and keyboard input' : 'Full-screen reactor view'}
+        >
+          {reactorView ? <><MessageSquare size={12} /> Chat view</> : <><Orbit size={12} /> Reactor view</>}
+        </button>
         <button
           onClick={toggleSystemPanel}
           className="p-1.5 rounded-md transition-colors cursor-pointer"
@@ -144,10 +173,11 @@ export function ChatArea() {
         >
           <PanelIcon size={16} />
         </button>
+        </div>
       </div>
 
       {/* Data sources banner */}
-      {hasConnectedSources === false && !bannerDismissed && (
+      {hasConnectedSources === false && !bannerDismissed && !reactorView && (
         <div
           className="mx-4 mb-2 flex items-center gap-3 px-4 py-3 rounded-lg text-sm shrink-0"
           style={{
@@ -175,25 +205,27 @@ export function ChatArea() {
           </button>
         </div>
       )}
+      {reactorView && <ReactorView onListen={requestListen} />}
       <div
         ref={listRef}
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto"
+        style={reactorView ? { display: 'none' } : undefined}
       >
         {isEmpty ? (
           <div className="flex flex-col items-center justify-center h-full px-4">
-            <div
-              className="w-12 h-12 rounded-2xl flex items-center justify-center mb-4"
-              style={{ background: 'var(--color-accent-subtle)', color: 'var(--color-accent)' }}
-            >
-              <Sparkles size={24} />
+            <div className="mb-6">
+              <JarvisCore size={230} onClick={speechEnabled ? requestListen : undefined} />
             </div>
-            <h2 className="text-xl font-semibold mb-2" style={{ color: 'var(--color-text)' }}>
-              {getGreeting()}
-            </h2>
-            <p className="text-sm text-center max-w-sm mb-6" style={{ color: 'var(--color-text-secondary)' }}>
-              Ask anything. Your AI runs locally — private, fast, and always available.
+            <h1 className="jarvis-title mb-2">J.A.R.V.I.S.</h1>
+            <p className="jarvis-subtitle text-center mb-5">
+              {getGreeting()}, sir{speechEnabled ? ' · tap the core to speak' : ''}
             </p>
+            <div className="jarvis-readouts mb-7">
+              <span className="jarvis-readout">Core <b>{selectedModel || 'offline'}</b></span>
+              <span className="jarvis-readout">Mode <b>local</b></span>
+              <span className="jarvis-readout">Voice <b>{speechEnabled ? 'online' : 'off'}</b></span>
+            </div>
 
             {/* Quick action hints */}
             <div className="flex gap-3">
@@ -255,7 +287,10 @@ export function ChatArea() {
           </div>
         )}
       </div>
-      <InputArea />
+      {/* Stays mounted in reactor view: it owns the microphone and sending. */}
+      <div style={reactorView ? { display: 'none' } : undefined}>
+        <InputArea />
+      </div>
     </div>
   );
 }

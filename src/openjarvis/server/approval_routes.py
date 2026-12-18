@@ -47,7 +47,7 @@ def _serialize(action: PendingAction) -> Dict[str, Any]:
 
 
 @router.get("/v1/approvals/pending")
-async def list_pending_approvals() -> Dict[str, Any]:
+def list_pending_approvals() -> Dict[str, Any]:
     store = _get_store()
     store.expire_stale()
     actions = store.list_pending()

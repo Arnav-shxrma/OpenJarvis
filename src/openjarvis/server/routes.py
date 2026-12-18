@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import threading
 import uuid
 import weakref
@@ -159,6 +160,14 @@ def _ensure_identity_prompt(messages: list[Message], app_config) -> list[Message
 @router.post("/v1/chat/completions")
 async def chat_completions(request_body: ChatCompletionRequest, request: Request):
     """Handle chat completion requests (streaming and non-streaming)."""
+    # PC control: pending confirmations and command-like messages are handled
+    # by the local action loop; everything else falls through to normal chat.
+    if sys.platform == "win32":
+        from openjarvis.pc_control.router import maybe_handle
+
+        handled = await maybe_handle(request_body, request)
+        if handled is not None:
+            return handled
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
     model = request_body.model
@@ -190,6 +199,14 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                     break
 
             if query_text:
+                # Only memories relevant to this request, not the newest N.
+                try:
+                    from openjarvis.pc_control.context import relevant_memories
+
+                    keep = set(relevant_memories(query_text, [f.text for f in facts], k=5))
+                    facts = [f for f in facts if f.text in keep]
+                except Exception:
+                    pass
                 messages = _to_messages(request_body.messages)
                 # Direct engine paths need the server identity folded into
                 # memory here so adapters receive one leading system message.
@@ -1415,7 +1432,7 @@ async def reload_cloud_engine(request: Request):
 
 
 @router.get("/v1/savings")
-async def savings(request: Request):
+def savings(request: Request):
     """Return savings summary compared to cloud providers.
 
     Only includes telemetry from the current server session so that
@@ -1509,7 +1526,7 @@ async def server_info(request: Request):
 
 
 @router.get("/health")
-async def health(request: Request):
+def health(request: Request):
     """Health check endpoint."""
     engine = request.app.state.engine
     healthy = engine.health()

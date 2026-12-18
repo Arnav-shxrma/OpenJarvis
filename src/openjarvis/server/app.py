@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import pathlib
+import sys
 import threading
 import time
 
@@ -482,6 +483,14 @@ def create_app(
     app.include_router(upload_router)
     app.include_router(research_router)
     app.include_router(analytics_router)
+    from openjarvis.server.power_routes import power_router
+
+    app.include_router(power_router)
+    if sys.platform == "win32":
+        from openjarvis.server import wake_routes
+
+        app.include_router(wake_routes.wake_router)
+        wake_routes.install(app, speech_backend)
     include_all_routes(app)
 
     # Restore SendBlue channel bindings from database on startup
